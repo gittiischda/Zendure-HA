@@ -134,8 +134,15 @@ class ZendureRestoreNumber(ZendureNumber, RestoreEntity):
         minimum: int = 0,
         mode: NumberMode = NumberMode.AUTO,
         doupdate: bool = False,
+        restore: bool = True,
     ) -> None:
-        """Initialize a number entity."""
+        """Initialize a number entity.
+
+        restore=False (local boot guard, docs/2026-11-15-zendure-146-frischepatch.md): the entity always starts at 0 and never reads the stored
+        state. A stored temporary setpoint (e.g. the wake kick in manual mode) must not become an order again after a crash.
+        """
+        # Local: set before super().__init__() like the default below; the eager add can run async_added_to_hass early.
+        self._restore = restore
         # Set the default *before* super().__init__(): ZendureNumber.__init__
         # registers the entity via self.add(), which HA runs as an eager task.
         # async_added_to_hass (and the restore below) can therefore complete
@@ -147,6 +154,9 @@ class ZendureRestoreNumber(ZendureNumber, RestoreEntity):
     async def async_added_to_hass(self) -> None:
         """Handle entity which will be added."""
         await super().async_added_to_hass()
+        if not self._restore:
+            # Boot guard: the value stays at the 0 set in __init__; a later write (async_set_native_value) is the only way to change it.
+            return
         if state := await self.async_get_last_state():
             if state.state is None or state.state == "unknown":
                 self._attr_native_value = 0

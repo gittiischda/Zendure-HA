@@ -235,19 +235,28 @@ class EntityDevice:
         model: str = "",
         model_id: str = "",
         sn: str = "",
-        parent: str | None = None,
+        parent: EntityDevice | None = None,
     ) -> None:
         """Initialize Device."""
         from .migration import Migration
 
         self.hass = hass
+        # The manifest allows one entry; never guess a scope if that invariant fails.
+        entries = hass.config_entries.async_entries(DOMAIN)
+        if len(entries) != 1:
+            raise ValueError("Zendure registry requires exactly one config entry")
+        self.registry_config_entry_id = entries[0].entry_id
+        if parent is not None and parent.registry_config_entry_id != self.registry_config_entry_id:
+            raise ValueError("Zendure parent belongs to a different config entry")
+        if parent is not None and {(DOMAIN, deviceId), (DOMAIN, sn)} & parent.attr_device_info["identifiers"]:
+            raise ValueError("Zendure device cannot be its own parent")
         self.deviceId = deviceId
         self.name = name or deviceId
         self.unique = "".join(self.name.split())
         self.entities: dict[str, EntityZendure] = {}
         self.sn = sn
 
-        Migration.check_device(self.hass, deviceId, self.name, model, sn)
+        Migration.check_device(self.hass, deviceId, self.name, model, sn, config_entry_id=self.registry_config_entry_id)
         self.attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, deviceId)} | {(DOMAIN, sn)},
             name=self.name,
@@ -259,12 +268,16 @@ class EntityDevice:
         if parent is None:
             self.attr_device_info["hw_version"] = deviceId
         device_registry = dr.async_get(self.hass)
-        if di := device_registry.async_get_device(identifiers={(DOMAIN, sn)}):
+        if di := device_registry.async_get_device_by_identifier((DOMAIN, sn), self.registry_config_entry_id):
             self.attr_device_info["connections"] = di.connections
             self.check_entities(di, snakecase(self.name.lower()))
 
         if parent is not None:
-            self.attr_device_info["via_device"] = (DOMAIN, parent)
+            # Batteries can arrive before HA has registered their parent's entities.
+            parent_entry = device_registry.async_get_or_create(
+                config_entry_id=self.registry_config_entry_id, **parent.attr_device_info
+            )
+            self.attr_device_info["via_device_id"] = parent_entry.id
 
     def check_entities(self, di: DeviceEntry, name: str) -> None:
         # Get all entities for this device and group them by translation_key if they match the current device and platform
@@ -311,7 +324,7 @@ class EntityDevice:
     def entityUpdate(self, key: Any, value: Any) -> bool:  # noqa: PLR0915
         from .binary_sensor import ZendureBinarySensor
         from .select import ZendureSelect
-        from .sensor import ZendureCalcSensor, ZendureSensor
+        from .sensor import POWER_REPORT_PROPERTIES, ZendureCalcSensor, ZendureSensor
         from .switch import ZendureSwitch
 
         if not snakecase(key):
@@ -385,7 +398,10 @@ class EntityDevice:
             return True
 
         # update entity state
-        if entity is not None and entity.platform and entity.state != value:
+        if entity is not None and entity.platform and (
+            entity.state != value
+            or (isinstance(entity, ZendureSensor) and key in POWER_REPORT_PROPERTIES)
+        ):
             return entity.update_value(value)
 
         return False
@@ -397,6 +413,6 @@ class EntityDevice:
         _LOGGER.info("Updating %s software version from %s to %s", self.name, self.attr_device_info.get("sw_version"), version)
         device_registry = dr.async_get(self.hass)
         identifier = self.sn or self.name
-        device_entry = device_registry.async_get_device(identifiers={(DOMAIN, identifier)})
+        device_entry = device_registry.async_get_device_by_identifier((DOMAIN, identifier), self.registry_config_entry_id)
         if device_entry is not None:
             device_registry.async_update_device(device_entry.id, sw_version=version)

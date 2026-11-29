@@ -20,6 +20,13 @@ from .entity import EntityDevice, EntityZendure
 
 _LOGGER = logging.getLogger(__name__)
 
+# These raw device reports also act as telemetry freshness evidence. A repeated
+# zero is a new measurement, not a value change; preserve that distinction.
+POWER_REPORT_PROPERTIES = frozenset({
+    "outputHomePower", "gridInputPower", "solarInputPower",
+    "packInputPower", "outputPackPower",
+})
+
 
 async def async_setup_entry(_hass: HomeAssistant, _config_entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     """Set up the Zendure sensor."""
@@ -71,11 +78,14 @@ class ZendureSensor(EntityZendure, SensorEntity):
                 except ValueError:
                     new_value = 0
 
-            if self.hass and new_value != self._attr_native_value:
+            if self.hass and (new_value != self._attr_native_value or self.propertyName in POWER_REPORT_PROPERTIES):
+                changed = new_value != self._attr_native_value
                 self._attr_native_value = new_value
                 if self.hass and self.hass.loop.is_running():
                     self.schedule_update_ha_state()
-                return True
+                # Callers use this to decide whether to aggregate energy or run
+                # other value-change side effects. A report alone is not a change.
+                return changed
 
         except Exception as err:
             self._attr_native_value = value

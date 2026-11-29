@@ -92,7 +92,7 @@ class ZendureBattery(EntityDevice):
         """Initialize Device."""
         parent_is_sf4000 = type(parent).__name__.startswith("SolarFlow4000")
         name, model, self.kWh = ZendureBattery.get_battery_type(sn, pack_type, parent_is_sf4000)
-        super().__init__(hass, sn, name, model, "", sn, parent.sn)
+        super().__init__(hass, sn, name, model, "", sn, parent)
         self.attr_device_info["serial_number"] = sn
         self.deltaVoltage = ZendureSensor(self, "deltaVoltage", None, "V", "voltage", "measurement", 3)
 
@@ -113,7 +113,7 @@ class ZendureBattery(EntityDevice):
 class ZendureDevice(EntityDevice):
     """Zendure Device class for devices integration."""
 
-    def __init__(self, hass: HomeAssistant, deviceId: str, name: str, model: str, definition: dict[str, str], parent: str | None = None) -> None:
+    def __init__(self, hass: HomeAssistant, deviceId: str, name: str, model: str, definition: dict[str, str], parent: EntityDevice | None = None) -> None:
         """Initialize Device."""
         from .fusegroup import FuseGroup
 
@@ -699,7 +699,7 @@ class ZendureDevice(EntityDevice):
 class ZendureLegacy(ZendureDevice):
     """Zendure Legacy class for devices."""
 
-    def __init__(self, hass: HomeAssistant, deviceId: str, name: str, model: str, definition: dict[str, str], parent: str | None = None) -> None:
+    def __init__(self, hass: HomeAssistant, deviceId: str, name: str, model: str, definition: dict[str, str], parent: EntityDevice | None = None) -> None:
         """Initialize Device."""
         super().__init__(hass, deviceId, name, model, definition, parent)
         self.connection = ZendureRestoreSelect(self, "connection", {0: "cloud", 1: "local"}, self.mqttSelect, 0)
@@ -740,7 +740,7 @@ class ZendureLegacy(ZendureDevice):
 class ZendureZenSdk(ZendureDevice):
     """Zendure Zen SDK class for devices."""
 
-    def __init__(self, hass: HomeAssistant, deviceId: str, name: str, model: str, definition: dict[str, str], parent: str | None = None) -> None:
+    def __init__(self, hass: HomeAssistant, deviceId: str, name: str, model: str, definition: dict[str, str], parent: EntityDevice | None = None) -> None:
         """Initialize Device."""
         self.session = async_get_clientsession(hass, verify_ssl=False)
         super().__init__(hass, deviceId, name, model, definition, parent)

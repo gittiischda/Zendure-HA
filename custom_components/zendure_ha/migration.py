@@ -22,7 +22,7 @@ class Migration:
     repairs = {"i_o_t_state": "iotstate", "o_t_a_state": "otastate", "l_c_n_state": "lcnstate", "local_a_p_i_enable": "local_apienable", "is_error": ""}
 
     @staticmethod
-    def check_device(hass: HomeAssistant, device_id: str, name: str, model: str, sn: str) -> None:
+    def check_device(hass: HomeAssistant, device_id: str, name: str, model: str, sn: str, *, config_entry_id: str) -> None:
         """Track cloud-side device renames via name_by_user for the next migration."""
         device_registry = dr.async_get(hass)
 
@@ -32,10 +32,10 @@ class Migration:
         if not identifier:
             return
 
-        existing = device_registry.async_get_device(identifiers={(DOMAIN, identifier)})
+        existing = device_registry.async_get_device_by_identifier((DOMAIN, identifier), config_entry_id)
         if existing is None:
             for ident in [name, name.lower(), unique, fallback, fallback.lower()]:
-                existing = device_registry.async_get_device(identifiers={(DOMAIN, ident)})
+                existing = device_registry.async_get_device_by_identifier((DOMAIN, ident), config_entry_id)
                 if existing is not None:
                     break
 
