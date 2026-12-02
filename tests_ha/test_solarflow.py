@@ -17,7 +17,7 @@ class FakeMqtt:
 
 
 def make_device(hass, model: str = "Solarflow 2400 AC", cls: type = ZendureSolarFlow, pwr_min: int = -2400) -> ZendureSolarFlow:  # noqa: ANN001
-    d = cls(hass, None, None, "SF2400_D9", {"product": model, "sn": "AB3CD9", "device_id": "simdev", "prodkey": "gDa3tb"}, model, 2400, pwr_min)
+    d = cls(hass, None, None, "SF2400_D9", {"product": model, "sn": "AB3CD9", "device_id": "simdev", "prodkey": "gDa3tb", "allow_control": True}, model, 2400, pwr_min)  # these tests steer: control on (read mode is the default)
     d.mqtt = FakeMqtt()
     return d
 

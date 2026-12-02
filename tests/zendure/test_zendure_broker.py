@@ -154,7 +154,7 @@ def test_mqtt_discovery_creates_device() -> None:
             assert found[0]["family"] == "Hyper2000" and found[0]["sn"] == "AB3CD9"
 
             device = driver.devices["AB3CD9"]
-            assert device in distribution.devices
+            assert device not in distribution.devices and device.allow_control is False, "a found device starts in read mode"
             assert device.model == "solarFlowPro" and device.driver is driver and device.sn == "AB3CD9" and device.name == "Hyper2000_D9"
             assert device.power_profile[0].power == 1200 and device.power_profile[1].power == -1200
             for e in device.entities.values():
