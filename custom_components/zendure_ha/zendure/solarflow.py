@@ -125,6 +125,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     SENSORS: dict[str, tuple[type[HaEntity], str, dict[str, Any]]] = {
         "acFirmwareVersion": (HaSensor, "ac_firmware_version", {"disabled": True}),
         "acHardwareVersion": (HaSensor, "ac_hardware_version", {"disabled": True}),
+        "acMode": (HaSelect, "ac_mode", {"options": {1: "input", 2: "output"}}),  # local: kept from 1.x for the maintenance scripts (AC direction)
         "acOutputPower": (HaSensor, "ac_output_power", {"uom": "W", "device_class": "power", "state_class": "measurement"}),
         "autoHeat": (HaSelect, "auto_heat", {"options": {0: "off", 1: "on"}}),
         "autoRecover": (HaSwitch, "auto_recover", {"disabled": True}),
@@ -160,6 +161,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         "restState": (HaBinarySensor, "rest_state", {"disabled": True}),
         "reverseState": (HaBinarySensor, "reverse_state", {}),
         "rssi": (HaSensor, "rssi", {"uom": "dBm", "device_class": "signal_strength", "state_class": "measurement", "disabled": True}),
+        "socStatus": (HaSensor, "soc_status", {}),  # local: kept from 1.x, 1 while the device calibrates
         "softVersion": (HaSensor, "soft_version", {"disabled": True}),
         "soh": (HaSensor, "soh", {"uom": "%", "state_class": "measurement", "convert": lambda v: v / 10.0}),
         "solarInputPower": (HaSensor, "solar", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel", "aggr": True, "fresh": True}),
@@ -204,6 +206,9 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         HaSensor(self, "rte", uom="%", state_class="measurement", precision=1)
         # the arrival of the last report that carried data, for watchdogs: a constant value does not show in last_changed
         HaSensor(self, "last_received", device_class="timestamp", category=EntityCategory.DIAGNOSTIC)
+        # local: the 1.x connection code, worked out from the v2 state (see connection_code)
+        HaSensor(self, "connection_status")
+        self.entities["connection_status"].update_value(0)
 
     def mqtt_publish(self, topic: str, command: dict) -> None:
         """Send a JSON command to the device via MQTT."""
@@ -294,6 +299,24 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         if self.state not in (DeviceState.OFFLINE, DeviceState.NOGRID):
             self.set_state(DeviceState.EXTERNAL)  # an offline device stays offline: it counts in no capacity until it reports again
 
+    # local: the 1.x codes, so checks for 1, 10, 11 or 12 keep their meaning; 13 (BLE) is new and is no ready code
+    CONNECTION_CODES = {ConnectionType.CLOUD: 10, ConnectionType.LOCAL: 11, ConnectionType.ZENSDK: 12, ConnectionType.BLE: 13}
+
+    def connection_code(self) -> int:
+        # 0 offline or never heard; 1 calibrating; 2 hems up; 3 not steered (1.x: fuse group unused, v2: allow_control off); else the way the device is reached
+        if self.connection == ConnectionType.OFFLINE or self.state == DeviceState.OFFLINE or self._msg_update == 0.0:
+            return 0
+        if getattr(self.entities.get("socStatus"), "state", None) == 1:
+            return 1
+        if self.hems_state:
+            return 2
+        if not self.allow_control:
+            return 3  # a device that only reports is no ready device for checks on 1, 10, 11 or 12
+        return self.CONNECTION_CODES.get(self.connection, 0)
+
+    def update_connection_status(self) -> None:
+        self.entities["connection_status"].update_value(self.connection_code())
+
     def update_properties(self, payload: dict, now: float) -> None:
         # update last update; only a report that carries data is a sign of life
         if payload.get("properties") or payload.get("packData"):
@@ -353,6 +376,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         if not self.ip and (ip := payload.get("ip")):
             self.ip = ip
             self.config_changed()
+        self.update_connection_status()
 
     async def device_loop(self) -> None:
         timeout = 2
@@ -377,6 +401,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
                     self.power_actual = 0
                     self.set_state(DeviceState.NOGRID)
 
+                self.update_connection_status()
                 # a status change since the previous round; going offline or losing the grid is always notified
                 if self.state != state:
                     if self.state in (DeviceState.OFFLINE, DeviceState.NOGRID) and state != DeviceState.CREATED:
