@@ -1,4 +1,4 @@
-"""Local wk patches on v2: B1 report freshness, last_received, HTTP 200 only; B2 manual_power not restored after a restart; B4 read mode (allow_control off sends no write)."""
+"""Local wk patches on v2: B1 report freshness, last_received, HTTP 200 only; B2 manual_power not restored after a restart; B3 offline only after three failed zenSDK polls, 2 s poll timeout; B4 read mode (allow_control off sends no write)."""
 
 import ast
 import asyncio
@@ -25,7 +25,7 @@ from custom_components.zendure_ha.select import HaSelect
 from custom_components.zendure_ha.sensor import HaSensor
 from custom_components.zendure_ha.switch import HaSwitch
 from custom_components.zendure_ha.zendure.device import Command, ConnectionType
-from custom_components.zendure_ha.zendure.solarflow import LAST_RECEIVED_S, ZendureSolarFlow
+from custom_components.zendure_ha.zendure.solarflow import HTTP_TIMEOUT, LAST_RECEIVED_S, POLL_TIMEOUT, ZENSDK_FAIL_POLLS, ZendureSolarFlow
 
 for cls in (HaSensor, HaNumber, HaBinarySensor, HaSelect, HaSwitch):
     cls.add = staticmethod(lambda *a, **k: None)  # no HA platform in tests
@@ -53,11 +53,14 @@ class Session:
         self.report = report
         self.status = status
         self.fail = False
+        self.timeouts: list[tuple[str, float]] = []  # (method, total seconds) of every call
 
     def post(self, url: str, data=None, headers=None, timeout=None) -> Response:
+        self.timeouts.append(("post", timeout.total))
         return Response("{}")
 
     def get(self, url: str, headers=None, timeout=None) -> Response:
+        self.timeouts.append(("get", timeout.total))
         if self.fail:
             raise TimeoutError("no answer")
         return Response(json.dumps(self.report), self.status)
@@ -772,6 +775,97 @@ def test_switching_off_during_a_recovery_sends_the_0_w_and_not_the_old_setpoint(
         return session.bodies if connection == ConnectionType.ZENSDK else [m["properties"] for m in ble.written]
 
     assert asyncio.run(run()) == [{"acMode": 2, "outputLimit": 0, "inputLimit": 0}, {"hemsState": 0}], "the 0 W and hemsState 0 after the recovery, never the old 500 W"
+
+
+def zensdk_device(monkeypatch, session: Session) -> ZendureSolarFlow:
+    monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+    d = make_device()
+    d.ip, d.connection = "1.2.3.4", ConnectionType.ZENSDK
+    return d
+
+
+def test_zensdk_goes_offline_only_after_three_failed_polls_in_a_row(monkeypatch, caplog) -> None:
+    async def scenario() -> None:
+        session = Session({"properties": {"electricLevel": 55}})
+        d = zensdk_device(monkeypatch, session)
+        assert ZENSDK_FAIL_POLLS == 3
+        caplog.set_level(logging.DEBUG, logger=zendure_module._LOGGER.name)
+        session.fail = True
+        # one and two failures: still on zenSDK, each only a DEBUG line with the count
+        for n in (1, 2):
+            await d.cmd_zensdk(None)
+            assert d.connection == ConnectionType.ZENSDK and d._zensdk_failed == n
+        assert [(r.levelno, f"({n} of 3" in r.getMessage()) for r, n in zip(caplog.records, (1, 2))] == [(logging.DEBUG, True)] * 2
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        # the third in a row: offline, with the WARNING
+        await d.cmd_zensdk(None)
+        assert d.connection == ConnectionType.OFFLINE and d._zensdk_failed == 0
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warnings) == 1 and warnings[0].startswith(f"ZENSDK failed for {d.device_id}")
+
+    asyncio.run(scenario())
+
+
+def test_a_poll_with_data_resets_the_count(monkeypatch) -> None:
+    async def scenario() -> None:
+        session = Session({"properties": {"electricLevel": 55}})
+        d = zensdk_device(monkeypatch, session)
+        session.fail = True
+        for _ in range(ZENSDK_FAIL_POLLS - 1):
+            await d.cmd_zensdk(None)
+        assert d.connection == ConnectionType.ZENSDK and d._zensdk_failed == 2
+        session.fail = False
+        await d.cmd_zensdk(None)
+        assert d.connection == ConnectionType.ZENSDK and d._zensdk_failed == 0
+        session.fail = True
+        for _ in range(ZENSDK_FAIL_POLLS - 1):
+            await d.cmd_zensdk(None)
+            assert d.connection == ConnectionType.ZENSDK
+        await d.cmd_zensdk(None)
+        assert d.connection == ConnectionType.OFFLINE
+
+    asyncio.run(scenario())
+
+
+def test_an_error_page_counts_as_a_failed_poll(monkeypatch) -> None:
+    async def scenario() -> None:
+        session = Session({"properties": {"electricLevel": 55}}, status=503)
+        d = zensdk_device(monkeypatch, session)
+        for n in range(1, ZENSDK_FAIL_POLLS):
+            await d.cmd_zensdk(None)
+            assert d.connection == ConnectionType.ZENSDK and d._zensdk_failed == n
+        await d.cmd_zensdk(None)
+        assert d.connection == ConnectionType.OFFLINE and d._msg_update == 0.0
+
+    asyncio.run(scenario())
+
+
+def test_a_recovery_starts_with_a_full_count(monkeypatch) -> None:
+    # STREAM_TIMEOUT can take it offline with failures still counted: back on zenSDK it gets all three again
+    async def scenario() -> None:
+        session = Session({"properties": {"electricLevel": 55}})
+        d = zensdk_device(monkeypatch, session)
+        d._zensdk_failed, d.connection = ZENSDK_FAIL_POLLS - 1, ConnectionType.OFFLINE
+        await d.cmd_recover()
+        assert d.connection == ConnectionType.ZENSDK and d._zensdk_failed == 0
+        session.fail = True
+        await d.cmd_zensdk(None)
+        assert d.connection == ConnectionType.ZENSDK
+
+    asyncio.run(scenario())
+
+
+def test_the_report_poll_waits_2_s_and_writes_keep_1_s(monkeypatch) -> None:
+    async def scenario() -> None:
+        session = Session({"properties": {"electricLevel": 55}})
+        d = zensdk_device(monkeypatch, session)
+        assert POLL_TIMEOUT.total == 2 and HTTP_TIMEOUT.total == 1
+        await d.cmd_zensdk({"properties": {"outputLimit": 0}})
+        d.connection = ConnectionType.OFFLINE
+        await d.cmd_recover()
+        assert session.timeouts == [("post", 1), ("get", 2), ("get", 2)]
+
+    asyncio.run(scenario())
 
 
 # B2: manual_power is not restored after a restart, it starts at 0 (owner decision 16.11.2026)
