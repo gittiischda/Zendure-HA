@@ -231,6 +231,13 @@
           "allow": "Erlaubt",
           "forbidden": "Verboten"
         }
+      },
+      "ac_mode": {
+        "name": "AC-Modus",
+        "state": {
+          "input": "Eingang",
+          "output": "Ausgang"
+        }
       }
     },
     "number": {
@@ -575,6 +582,12 @@
       },
       "min_vol": {
         "name": "Niedrigste Zellspannung"
+      },
+      "soc_status": {
+        "name": "Kalibrierungsstatus"
+      },
+      "connection_status": {
+        "name": "Verbindungsstatus"
       }
     },
     "button": {
