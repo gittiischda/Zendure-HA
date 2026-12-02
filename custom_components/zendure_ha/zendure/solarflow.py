@@ -37,6 +37,8 @@ _LOGGER = logging.getLogger(__name__)
 
 HTTP_HEADER = {"content-type": "application/json; charset=UTF-8"}
 HTTP_TIMEOUT = ClientTimeout(total=1)
+POLL_TIMEOUT = ClientTimeout(total=2)  # the report GET only: over weak wifi an answer often takes more than 1 s; writes and rpc keep HTTP_TIMEOUT
+ZENSDK_FAIL_POLLS = 3  # failed zenSDK polls in a row before the device counts as offline: one lost answer over weak wifi is no lost device
 OFFLINE_TIMEOUT = 2400.0  # some devices report in bursts with more than a minute of silence in between
 LAST_RECEIVED_S = 30.0  # the last_received state is written at most this often: one recorder row per report would be too many
 STREAM_TIMEOUT = 60.0  # zenSDK is polled every 2 s and BLE pushes continuously: this long without a report is a lost device, not a burst
@@ -97,6 +99,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         self.charge_max_power: int = abs(pwr_min)
         self.entities["charge_max_power"].update_value(self.charge_max_power)
         self._msg_update = 0.0
+        self._zensdk_failed = 0  # failed zenSDK polls in a row
         self._received_written = 0.0  # when last_received was last written (throttle)
         self._own_broker_set = False  # a zenSDK 3 device reachable over HTTP is moved to the own broker once per run
         self.mqtt: mqtt.Client | None = None
@@ -457,18 +460,24 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
                         _LOGGER.warning("ZENSDK write rejected for %s: HTTP %s %s", self.device_id, response.status, (await response.text())[:200])
 
             # get the properties; an answer with data puts the device on zenSDK, also one that came in over the broker; an empty one leaves it to the timeout
-            async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
+            async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=POLL_TIMEOUT) as response:
                 payload = await _report(response)
             self.update_properties(payload, now := time.time())
             if self._msg_update == now:
                 self.connection = ConnectionType.ZENSDK
+                self._zensdk_failed = 0
             await self._to_own_broker(session)
 
-        except Exception:
-            # no answer while on zenSDK: offline, so the next round recovers it over HTTP, BLE or the broker
+        except Exception as err:
+            # no answer (timeout, connection error, error page) while on zenSDK: offline only after ZENSDK_FAIL_POLLS in a row, so the next round recovers it over HTTP, BLE or the broker
             if self.connection == ConnectionType.ZENSDK:
-                _LOGGER.warning("ZENSDK failed for %s", self.device_id)
-                self.connection = ConnectionType.OFFLINE
+                self._zensdk_failed += 1
+                if self._zensdk_failed < ZENSDK_FAIL_POLLS:
+                    _LOGGER.debug("ZENSDK poll failed for %s (%s of %s in a row): %r", self.device_id, self._zensdk_failed, ZENSDK_FAIL_POLLS, err)
+                else:
+                    _LOGGER.warning("ZENSDK failed for %s (%s polls in a row)", self.device_id, self._zensdk_failed)
+                    self._zensdk_failed = 0
+                    self.connection = ConnectionType.OFFLINE
 
     async def _to_own_broker(self, session: Any) -> None:
         # the integration runs the broker and this zenSDK 3 device is reachable over HTTP but not on it: point it here. Mqtt.SetConfig reboots the device, so once per run
@@ -493,11 +502,12 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         if self.ip:
             try:
                 session = async_get_clientsession(self.hass)
-                async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
+                async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=POLL_TIMEOUT) as response:
                     self.update_properties(await _report(response), now := time.time())  # an error page is no recovery
                 # an empty reply is no recovery
                 if self._msg_update == now:
                     self.connection = ConnectionType.ZENSDK
+                    self._zensdk_failed = 0  # back on zenSDK with a full count, also after the STREAM_TIMEOUT path took it offline
                     return
             except Exception:
                 pass  # no luck connection
