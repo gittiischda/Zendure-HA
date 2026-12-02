@@ -45,6 +45,18 @@ BLE_RETRY_S = 1.0
 SECRET = re.compile(r'("(?:token|password|psw|pwd|passwd|wifiPsw)"\s*:\s*)"(?:[^"\\]|\\.)*"', re.I)
 
 
+# what still goes out with the entry's read_only on: the reporting kick on the broker and over Bluetooth, and the ack of the Bluetooth greeting
+READ_PATHS = ("BLE read", "BLE BLESPP_OK")
+
+
+def transmit(driver: Any, path: str, name: str) -> bool:
+    """The one gate every send to a device passes; with the entry's read_only on, only reads go out and the rest is logged, not sent."""
+    if getattr(driver, "read_only", False) is not True or path in READ_PATHS or path.endswith("/properties/read"):
+        return True
+    _LOGGER.warning("ZENDURE READ ONLY %s to %s: not sent", path, name)
+    return False
+
+
 def masked(text: str) -> str:
     # tokens and passwords never reach the raw log
     return SECRET.sub(r'\1"***"', text)
@@ -186,8 +198,10 @@ class ZendureDevice:
     async def _ble_write(self, command: dict) -> bool:
         # the command written as it is; no log line receives it, so the network message's password and token never reach the log
         try:
-            await self._ble_client.write_gatt_char(COMMAND_CHAR, json.dumps(command).encode(), response=False)
-            return True
+            if transmit(self.driver, f"BLE {command.get('method')}", self.name):
+                await self._ble_client.write_gatt_char(COMMAND_CHAR, json.dumps(command).encode(), response=False)
+                return True
+            return False
         except Exception:
             _LOGGER.debug("BLE command failed for %s", self.device_id)
             return False
@@ -205,7 +219,8 @@ class ZendureDevice:
             self._ble_id = str(response["deviceId"])
         if method == "BLESPP" and self._ble_client:
             # ack every BLESPP with a bare BLESPP_OK, exactly like the proven scripts: no messageId, timestamp or deviceId
-            asyncio.get_running_loop().create_task(self._ble_client.write_gatt_char(COMMAND_CHAR, b'{"method": "BLESPP_OK"}', response=False))
+            if transmit(self.driver, "BLE BLESPP_OK", self.name):
+                asyncio.get_running_loop().create_task(self._ble_client.write_gatt_char(COMMAND_CHAR, b'{"method": "BLESPP_OK"}', response=False))
             self._ble_spp.set()
         if method == "report":
             self.update_properties(response, time.time())  # telemetry is a continuous push, replies answer a request
@@ -214,6 +229,9 @@ class ZendureDevice:
         """Move the device onto the broker over HA's Bluetooth, with the panel's sequence; the network and the token are never kept."""
         if not self.blemac:
             raise HomeAssistantError(f"{self.name}: no Bluetooth address known")
+        # read only: no provisioning step goes out, and the user hears why instead of "not reachable"
+        if not transmit(self.driver, "BLE provision", self.name):
+            raise HomeAssistantError(f"{self.name}: read only, nothing is sent")
         self._ble_id = ""
         token = "".join(random.choices(string.ascii_letters + string.digits, k=16))
         try:

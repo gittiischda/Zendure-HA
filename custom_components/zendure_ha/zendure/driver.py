@@ -30,7 +30,7 @@ from ..driver import Driver
 from ..entity import EntityDevice
 from .battery import ZendureBattery
 from .broker import Connection, ZendureBroker, masked
-from .device import COMMAND_CHAR, READ_CHAR, ConnectionType, ZendureDevice
+from .device import COMMAND_CHAR, READ_CHAR, ConnectionType, ZendureDevice, transmit
 from .smartmeter import ZendureSmartMeter
 from .solarflow import ZendureHub, ZendureHyper, ZendureLegacy, ZendureSolarFlow
 
@@ -124,6 +124,8 @@ class ZendureDriver(Driver):
         ConfigField("mqtt_user", {"text": {}}, cast=str, required=False, expert=True, section_key="expert"),
         ConfigField("mqtt_psw", {"text": {"type": "password"}}, cast=str, required=False, expert=True, section_key="expert"),
         ConfigField("mqtt_log", {"boolean": {}}, cast=bool, expert=True, section_key="expert"),
+        # a test HA that only reads the devices: nothing but reads goes out, see transmit; read on setup, a change reconnects the driver
+        ConfigField("read_only", {"boolean": {}}, cast=bool, required=False, expert=True, section_key="expert"),
     ]
     ADD = [  # a device that is never found: its identity by hand, the addresses it is reached on
         ConfigField("sn", {"text": {}}, cast=str),
@@ -137,6 +139,7 @@ class ZendureDriver(Driver):
         self._mqtt_clients: dict[ConnectionType, mqtt.Client] = {}
         self._mqtt_log = logging.getLogger(f"{DOMAIN}.mqtt")  # raw payload log; the file is opened on first use
         self.mqtt_log = False  # write every raw MQTT payload to the raw MQTT log
+        self.read_only = False  # send nothing to the devices but reads; transmit() is the one gate
         self._ble_probed: set[str] = set()  # addresses asked over Bluetooth who they are; once per run
         self.broker = ZendureBroker(self)  # the own broker, used when no other broker is configured
 
@@ -324,7 +327,8 @@ class ZendureDriver(Driver):
             async with asyncio.timeout(10):
                 while len(found) < 3:
                     message = await replies.get()
-                    if message.get("method") == "BLESPP":
+                    # before an entry exists there is no read_only setting; the ack of the greeting is a read anyway
+                    if message.get("method") == "BLESPP" and transmit(None, "BLE BLESPP_OK", address):
                         await client.write_gatt_char(COMMAND_CHAR, b'{"method": "BLESPP_OK"}', response=False)
                     for source in (message, message.get("properties") or {}):
                         found.update({key: str(source[key]) for key in ("productKey", "sn", "deviceId") if source.get(key)})
@@ -434,7 +438,8 @@ class ZendureDriver(Driver):
             if userdata != ConnectionType.LOCAL:
                 client.subscribe(f"/{d.prodkey}/{d.device_key}/#")  # the cloud broker refuses a wildcard for the prodkey
             # kick off the reporting, the same read BLE sends right after connecting
-            client.publish(f"iot/{d.prodkey}/{d.device_key}/properties/read", json.dumps({"properties": ["getAll"]}))
+            if transmit(self, topic := f"iot/{d.prodkey}/{d.device_key}/properties/read", d.device_key):
+                client.publish(topic, json.dumps({"properties": ["getAll"]}))
 
     def _on_mqtt_disconnect(self, client: Any, userdata: Any, _flags: Any, rc: Any, _props: Any) -> None:
         _LOGGER.info("MQTT [%s] disconnected, rc=%s", userdata, rc)
@@ -507,7 +512,8 @@ class ZendureDriver(Driver):
                     case "time-sync":
                         z = datetime.now().astimezone().strftime("%z")
                         reply = json.dumps({"zoneOffset": f"{z[:3]}:{z[3:]}", "timestamp": int(time.time()), "userId": USER_ID, "messageId": payload.get("messageId", "none")})
-                        client.publish(f"iot{msg_topic}/reply", reply)
+                        if transmit(self, f"iot{msg_topic}/reply", deviceid):
+                            client.publish(f"iot{msg_topic}/reply", reply)
                 # the extras handle more topics of the device
                 if self.on_message is not None:
                     self.on_message(self, d, client, prodkey, deviceid, topic, payload)
@@ -531,7 +537,9 @@ class ZendureDriver(Driver):
             return
         token = (payload.get("params") or {}).get("token")
         reply = {"token": token, "result": 0, "params": {"result": 0, "token": token, **self.register_params, "userId": USER_ID}}
-        client.publish(f"iot{msg_topic}/replay", json.dumps(reply))  # no retain: a retained replay reboot-loops the device
-        # the extras publish to the same device after the reply
-        if self.on_register is not None:
-            self.on_register(self, client, msg_topic)
+        # read only: no reply, and then no extras either, which publish to the same device after it
+        if transmit(self, f"iot{msg_topic}/replay", msg_topic.split("/")[2]):
+            client.publish(f"iot{msg_topic}/replay", json.dumps(reply))  # no retain: a retained replay reboot-loops the device
+            # the extras publish to the same device after the reply
+            if self.on_register is not None:
+                self.on_register(self, client, msg_topic)

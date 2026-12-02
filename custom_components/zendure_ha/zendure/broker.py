@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from homeassistant.components import persistent_notification
 
 from ..const import DOMAIN, PANEL_TITLE
-from .device import ConnectionType, masked
+from .device import ConnectionType, masked, transmit
 
 if TYPE_CHECKING:
     from .driver import ZendureDriver
@@ -172,8 +172,8 @@ class ZendureBroker:
             case 8:  # SUBSCRIBE: every filter granted at QoS 0, then the reporting kicked off
                 conn.writer.write(packet(0x90, body[:2] + b"\0" * self._filters(body)))
                 for d in self.driver.devices.values():
-                    if d.device_key and d.device_key in conn.keys:
-                        conn.publish(f"iot/{d.prodkey}/{d.device_key}/properties/read", json.dumps({"properties": ["getAll"]}))
+                    if d.device_key and d.device_key in conn.keys and transmit(self.driver, topic := f"iot/{d.prodkey}/{d.device_key}/properties/read", d.device_key):
+                        conn.publish(topic, json.dumps({"properties": ["getAll"]}))
             case 10:  # UNSUBSCRIBE
                 conn.writer.write(packet(0xB0, body[:2]))
             case 12:  # PINGREQ
