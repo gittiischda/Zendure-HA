@@ -24,10 +24,12 @@
               "mqtt_port": "Port",
               "mqtt_user": "Benutzer",
               "mqtt_psw": "Passwort",
-              "mqtt_log": "MQTT-Verkehr protokollieren"
+              "mqtt_log": "MQTT-Verkehr protokollieren",
+              "read_only": "Nur lesen"
             },
             "data_description": {
-              "mqtt_log": "Jede MQTT-Nachricht in zendure_ha_mqtt.jsonl im Konfigurationsverzeichnis schreiben."
+              "mqtt_log": "Jede MQTT-Nachricht in zendure_ha_mqtt.jsonl im Konfigurationsverzeichnis schreiben.",
+              "read_only": "Nie etwas an die Geräte senden; nur Abfragen gehen hinaus."
             }
           }
         }
@@ -55,10 +57,12 @@
               "mqtt_port": "Port",
               "mqtt_user": "Benutzer",
               "mqtt_psw": "Passwort",
-              "mqtt_log": "MQTT-Verkehr protokollieren"
+              "mqtt_log": "MQTT-Verkehr protokollieren",
+              "read_only": "Nur lesen"
             },
             "data_description": {
-              "mqtt_log": "Jede MQTT-Nachricht in zendure_ha_mqtt.jsonl im Konfigurationsverzeichnis schreiben."
+              "mqtt_log": "Jede MQTT-Nachricht in zendure_ha_mqtt.jsonl im Konfigurationsverzeichnis schreiben.",
+              "read_only": "Nie etwas an die Geräte senden; nur Abfragen gehen hinaus."
             }
           }
         }
@@ -417,6 +421,9 @@
       },
       "rte": {
         "name": "Round-Trip-Wirkungsgrad"
+      },
+      "last_received": {
+        "name": "Letzte Nachricht empfangen"
       },
       "ac_firmware_version": {
         "name": "AC-Firmware"
