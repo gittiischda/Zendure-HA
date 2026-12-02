@@ -1,10 +1,14 @@
-"""Local wk patches on v2: B1 report freshness, last_received, HTTP 200 only; B2 manual_power not restored after a restart; B3 offline only after three failed zenSDK polls, 2 s poll timeout."""
+"""Local wk patches on v2: B1 report freshness, last_received, HTTP 200 only; B2 manual_power not restored after a restart; B3 offline only after three failed zenSDK polls, 2 s poll timeout; B4 read mode (allow_control off sends no write)."""
 
+import ast
 import asyncio
 import json
 import logging
+import re
 import time
+from collections import Counter
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +24,7 @@ from custom_components.zendure_ha.number import HaNumber
 from custom_components.zendure_ha.select import HaSelect
 from custom_components.zendure_ha.sensor import HaSensor
 from custom_components.zendure_ha.switch import HaSwitch
-from custom_components.zendure_ha.zendure.device import ConnectionType
+from custom_components.zendure_ha.zendure.device import Command, ConnectionType
 from custom_components.zendure_ha.zendure.solarflow import HTTP_TIMEOUT, LAST_RECEIVED_S, POLL_TIMEOUT, ZENSDK_FAIL_POLLS, ZendureSolarFlow
 
 for cls in (HaSensor, HaNumber, HaBinarySensor, HaSelect, HaSwitch):
@@ -194,6 +198,585 @@ def test_an_error_page_on_recovery_still_tries_ble(monkeypatch) -> None:
     asyncio.run(scenario())
 
 
+# B4 read mode: with allow_control off nothing that writes is sent to a device; reads still pass
+
+
+class CountingMqtt:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, dict]] = []
+
+    def publish(self, topic: str, payload: str) -> None:
+        self.published.append((topic, json.loads(payload)))
+
+
+class CountingSession(Session):
+    def __init__(self) -> None:
+        super().__init__({"properties": {"electricLevel": 55}})
+        self.posts: list[str] = []
+        self.gets: list[str] = []
+
+    def post(self, url: str, data=None, headers=None, timeout=None) -> Response:
+        self.posts.append(url)
+        return Response("{}")
+
+    def get(self, url: str, headers=None, timeout=None) -> Response:
+        self.gets.append(url)
+        return super().get(url, headers, timeout)
+
+
+class CountingBle:
+    is_connected = True
+
+    def __init__(self) -> None:
+        self.written: list[dict] = []
+
+    async def write_gatt_char(self, char: str, data: bytes, response: bool = False) -> None:
+        self.written.append(json.loads(data))
+
+
+def control_device(allow: bool) -> ZendureSolarFlow:
+    d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_T1", {"prodkey": "pk_test", "device_id": "dev_test", "sn": "SN_TEST", "allow_control": allow}, "SF2400 AC", 2400, -2400)
+    d.unload()  # the rounds are driven by hand
+    for e in d.entities.values():
+        if e is not None:
+            e.hass = None
+    d.mqtt = CountingMqtt()
+    d.ip = "192.0.2.1"
+    return d
+
+
+def gate_logged(caplog, allow: bool, path: str) -> None:
+    # one line per send: INFO ZENDURE SEND when allowed, WARNING ZENDURE BLOCKED when not; named by device name and MQTT address, never by serial or ip
+    word, level = ("ZENDURE SEND", logging.INFO) if allow else ("ZENDURE BLOCKED", logging.WARNING)
+    lines = [r for r in caplog.records if r.getMessage().startswith(word) and path in r.getMessage()]
+    assert len(lines) == 1 and lines[0].levelno == level and "dev_test" in lines[0].getMessage(), [r.getMessage() for r in caplog.records]
+    no_address_in_zendure_lines(caplog)
+
+
+IPV4 = re.compile(r"\d+\.\d+\.\d+\.\d+")
+
+
+def no_address_in_zendure_lines(caplog) -> None:
+    # every ZENDURE line names the device by name and MQTT address: no ip of any kind, no serial
+    lines = [r.getMessage() for r in caplog.records if "ZENDURE" in r.getMessage()]
+    assert lines and not [m for m in lines if IPV4.search(m) or "SN_TEST" in m], lines
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_read_mode_gates_the_broker_property_write(caplog, allow, sent) -> None:
+    async def scenario() -> list:
+        d = control_device(allow)
+        d.connection = ConnectionType.LOCAL
+        d.properties_write({"minSoc": 150})  # the entity's own check is tested apart: this is the broker gate under it
+        return d.mqtt.published
+
+    caplog.set_level(logging.INFO)
+    published = asyncio.run(scenario())
+    assert [t for t, _ in published] == ["iot/pk_test/dev_test/properties/write"] * sent
+    gate_logged(caplog, allow, "mqtt properties/write")
+
+
+async def drain(d: ZendureSolarFlow) -> None:
+    # the device task's part by hand: every queued write over the way the device is on
+    while not d.device_queue.empty():
+        _, value = d.device_queue.get_nowait()
+        await (d.cmd_zensdk(value) if d.connection == ConnectionType.ZENSDK else d.cmd_ble(value))
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_read_mode_gates_the_zensdk_property_write(monkeypatch, caplog, allow, sent) -> None:
+    async def scenario() -> CountingSession:
+        session = CountingSession()
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        d = control_device(allow)
+        d.connection = ConnectionType.ZENSDK
+        d.properties_write({"minSoc": 150})  # decided here, sent by the device task
+        await drain(d)
+        await d.cmd_zensdk(None)  # the next poll round
+        return session
+
+    caplog.set_level(logging.INFO)
+    session = asyncio.run(scenario())
+    assert session.posts == ["http://192.0.2.1/properties/write"] * sent
+    assert session.gets == ["http://192.0.2.1/properties/report"] * (1 + sent), "the read goes on in read mode"
+    gate_logged(caplog, allow, "zensdk properties/write")
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_read_mode_gates_the_ble_write(monkeypatch, caplog, allow, sent) -> None:
+    async def scenario() -> CountingBle:
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
+        d = control_device(allow)
+        d.connection = ConnectionType.BLE
+        d._ble_client = ble = CountingBle()
+        d.properties_write({"minSoc": 150})
+        await drain(d)
+        return ble
+
+    caplog.set_level(logging.INFO)
+    ble = asyncio.run(scenario())
+    assert [m["method"] for m in ble.written] == ["write"] * sent
+    gate_logged(caplog, allow, "ble write")
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_read_mode_gates_fetch_hems(caplog, allow, sent) -> None:
+    async def scenario() -> list:
+        d = control_device(True)
+        d.connection = ConnectionType.LOCAL
+        d.esp_version = 0x3000
+        later = []
+        d.hass.loop = SimpleNamespace(call_later=lambda delay, fn, *args: later.append((fn, args)))
+        d.entity_write(d.entities["minSoc"], 150)
+        caplog.clear()
+        d.allow_control = allow  # control switched off within the 2 s: the fetch is checked when it goes
+        for fn, args in later:
+            fn(*args)
+        return d.mqtt.published
+
+    caplog.set_level(logging.INFO)
+    published = asyncio.run(scenario())
+    assert [c["function"] for t, c in published if t.endswith("/function/invoke")] == ["fetchHems"] * sent
+    gate_logged(caplog, allow, "mqtt function/invoke")
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_read_mode_gates_the_move_to_the_own_broker(caplog, allow, sent) -> None:
+    async def scenario() -> CountingSession:
+        driver = SimpleNamespace(broker=SimpleNamespace(server=object()), broker_host="192.0.2.2", devices={})
+        d = control_device(allow)
+        d.driver, d.mqtt, d.esp_version = driver, None, 0x3000
+        session = CountingSession()
+        for _ in range(3):  # once per run, also the warning
+            await d._to_own_broker(session)
+        return session
+
+    caplog.set_level(logging.INFO)
+    session = asyncio.run(scenario())
+    assert session.posts == ["http://192.0.2.1/rpc"] * sent
+    gate_logged(caplog, allow, "zensdk rpc Mqtt.SetConfig")
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_provisioning_is_the_users_own_and_sends_also_in_read_mode(monkeypatch, caplog, allow) -> None:
+    # the pairing runs only from the dialog when the user enters a network name; a new device starts in read mode, so it is not gated, but every write is logged
+    from test_zendure import FakeBle, provision_device
+
+    async def scenario() -> FakeBle:
+        d = provision_device(monkeypatch, ble := FakeBle())
+        d.allow_control, d.device_key = allow, "dev_test"
+        await d.provision("home", "pw")
+        return ble
+
+    caplog.set_level(logging.INFO)
+    ble = asyncio.run(scenario())
+    assert [m.get("method") for m in ble.written if m.get("method") in ("deviceInfo", "token", "station")] == ["deviceInfo", "token", "station"]
+    sends = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ZENDURE SEND provision")]
+    assert [m.split()[3] for m in sends] == ["deviceInfo", "network", "station"] and all(r.levelno == logging.INFO for r in caplog.records if "ZENDURE" in r.getMessage())
+    assert not any("ZENDURE BLOCKED" in r.getMessage() for r in caplog.records)
+    no_address_in_zendure_lines(caplog)
+
+
+def test_a_new_device_starts_in_read_mode() -> None:
+    from custom_components.zendure_ha.device import DistributionDevice
+
+    async def scenario() -> tuple[bool, bool]:
+        d = make_device()  # no allow_control stored
+        return d.allow_control, control_device(True).allow_control
+
+    assert asyncio.run(scenario()) == (False, True) and DistributionDevice.allow_control is False, "off unless stored: a stored value stays as it is"
+
+
+def test_read_mode_lets_reads_pass(caplog) -> None:
+    async def scenario() -> list:
+        d = control_device(False)
+        d.mqtt_publish("properties/read", {"properties": ["getAll"]})
+        return d.mqtt.published
+
+    caplog.set_level(logging.INFO)
+    assert [t for t, _ in asyncio.run(scenario())] == ["iot/pk_test/dev_test/properties/read"]
+    assert not any("ZENDURE" in r.getMessage() for r in caplog.records), "a read is no write: neither sent nor blocked in the log"
+
+
+def test_an_ace_bound_to_a_hub_writes_with_the_hubs_allow_control() -> None:
+    async def scenario() -> list[int]:
+        counts = []
+        for hub_allows in (False, True):
+            ace = control_device(False)
+            ace.driver = SimpleNamespace(devices={"hub": SimpleNamespace(ace=ace, allow_control=hub_allows)})
+            ace.mqtt_power(-300)
+            counts.append(len(ace.mqtt.published))
+        return counts
+
+    assert asyncio.run(scenario()) == [0, 1]
+
+
+def test_switching_control_off_sends_0_w_once_then_nothing() -> None:
+    from test_coordinator import _coord, _sub
+
+    async def run() -> list[str]:
+        coord, entry = _coord(_sub("01Z", "zendure", "SF800_88", product="solarFlow800", sn="SN_TEST", device_id="dev_test", prodkey="pk_test", allow_control=True))
+        coord.sync_devices()
+        device = coord.zendure.devices["SN_TEST"]
+        device.mqtt, device.connection = CountingMqtt(), ConnectionType.LOCAL
+        coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], data={**entry.subentries["01Z"].data, "allow_control": False})
+        coord.sync_devices()
+        assert device.allow_control is False and device not in coord.distribution.devices
+        device.entity_write(device.entities["minSoc"], 150)
+        device.unload()
+        return [c["properties"] for _, c in device.mqtt.published]
+
+    assert asyncio.run(run()) == [{"acMode": 2, "outputLimit": 0, "inputLimit": 0}], "the last 0 W still goes out, the write after it does not"
+
+
+# every call that sends to a device or a broker, by file, function and call; a new one is red until it is classified here
+SEND_CALLS = {"publish", "post", "put", "write", "write_gatt_char", "_ble_command", "_ble_write", "_ble_send", "device_queue.put_nowait"}
+GATED = {  # the write paths: each function calls write_allowed or control_allowed before it sends or queues
+    ("zendure/solarflow.py", "ZendureSolarFlow.mqtt_publish", "publish"): 1,  # properties/write, function/invoke (setpoints, entity writes, fetchHems); properties/read passes
+    ("zendure/solarflow.py", "ZendureSolarFlow._to_own_broker", "post"): 1,  # POST /rpc Mqtt.SetConfig, reboots the device
+    ("zendure/solarflow.py", "ZendureSolarFlow.queue_write", "device_queue.put_nowait"): 1,  # the zenSDK / BLE writes: decided when they are made
+}
+QUEUED = {  # the zenSDK / BLE sends of what queue_write let through: each function calls log_send before it sends
+    ("zendure/solarflow.py", "ZendureSolarFlow.cmd_zensdk", "post"): 1,  # POST /properties/write
+    ("zendure/solarflow.py", "ZendureSolarFlow.cmd_ble", "_ble_command"): 1,  # BLE method write
+}
+EXCEPTIONS = {  # writes allowed in read mode: each function calls log_send before it writes
+    ("zendure/device.py", "ZendureDevice.provision", "_ble_send"): 2,  # the user's pairing from the dialog: deviceInfo, station
+    ("zendure/device.py", "ZendureDevice.provision", "_ble_write"): 1,  # the user's pairing: network and broker
+    ("zendure/device.py", "ZendureDevice.provision", "_ble_command"): 1,  # getInfo while it reboots, a read
+}
+ALLOWED = {  # reads, protocol replies and the transports under the gated paths
+    ("zendure/device.py", "ZendureDevice._ble_connect", "_ble_command"): 1,  # BLE read getAll
+    ("zendure/device.py", "ZendureDevice._ble_on_notify", "write_gatt_char"): 1,  # BLESPP_OK handshake ack
+    ("zendure/device.py", "ZendureDevice._ble_command", "_ble_write"): 1,  # transport: callers are gated or read
+    ("zendure/device.py", "ZendureDevice._ble_write", "write_gatt_char"): 1,  # transport: callers are gated or read
+    ("zendure/device.py", "ZendureDevice._ble_send", "_ble_command"): 1,  # transport: only provision calls it
+    ("zendure/driver.py", "ZendureDriver.connect", "post"): 1,  # cloud API deviceList, not a device
+    ("zendure/driver.py", "ZendureDriver.probe_ble", "write_gatt_char"): 1,  # BLESPP_OK handshake ack on discovery
+    ("zendure/driver.py", "ZendureDriver._on_mqtt_connect", "publish"): 1,  # properties/read getAll
+    ("zendure/driver.py", "ZendureDriver._on_device_message", "publish"): 1,  # time-sync reply
+    ("zendure/driver.py", "ZendureDriver._register_reply", "publish"): 1,  # register reply on the own broker
+    ("zendure/broker.py", "ZendureBroker._packet", "publish"): 1,  # properties/read getAll on subscribe
+    ("zendure/broker.py", "ZendureBroker._packet", "write"): 6,  # MQTT protocol acks (CONNACK, PUBACK/PUBREC, PUBCOMP, SUBACK, UNSUBACK, PINGRESP)
+    ("zendure/broker.py", "Connection.publish", "write"): 1,  # transport of the own broker: callers are mqtt_publish or listed here
+}
+
+
+def own_nodes(node):
+    # the nodes of one function body, without the functions and classes nested in it
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            yield child
+            yield from own_nodes(child)
+
+
+def scopes(node, scope: list[str]):
+    # the module, then every class and function in it with its dotted name
+    yield node, scope
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield from scopes(child, [*scope, child.name])
+        elif not isinstance(child, ast.Lambda):
+            for inner, name in scopes(child, scope):
+                if inner is not child:
+                    yield inner, name
+
+
+def send_calls() -> tuple[Counter, set, set]:
+    # (file, Class.function, call) -> how often it is called there, the functions that call write_allowed and those that call log_send
+    root = Path(zendure_module.__file__).resolve().parents[1]
+    found: Counter = Counter()
+    gated: set = set()
+    logged: set = set()
+    for path in sorted(root.rglob("*.py")):
+        for node, scope in scopes(ast.parse(path.read_text()), []):
+            for n in own_nodes(node):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+                    key = (path.relative_to(root).as_posix(), ".".join(scope))
+                    name = f"device_queue.{n.func.attr}" if isinstance(n.func.value, ast.Attribute) and n.func.value.attr == "device_queue" else n.func.attr
+                    if name in SEND_CALLS:
+                        found[(*key, name)] += 1
+                    elif n.func.attr in ("write_allowed", "control_allowed"):
+                        gated.add(key)
+                    elif n.func.attr == "log_send":
+                        logged.add(key)
+    return found, gated, logged
+
+
+def test_every_send_call_is_gated_or_a_listed_read() -> None:
+    found, gated, logged = send_calls()
+    lists = (GATED, QUEUED, ALLOWED, EXCEPTIONS)
+    assert dict(found) == {k: v for listed in lists for k, v in listed.items()}, "a send call was added, moved or removed: gate it with write_allowed or list it as a read with its reason"
+    assert sum(len(listed) for listed in lists) == len(set().union(*lists)), "a call in two lists"
+    assert {key[:2] for key in GATED} <= gated, "a write path lost its write_allowed gate"
+    assert {key[:2] for key in (*QUEUED, *EXCEPTIONS)} <= logged, "a queued send or an exception lost its ZENDURE SEND log"
+
+
+# B4 follow-up: the default off on every way a device comes in, and a blocked write leaves the entity as it was
+
+
+def test_a_discovered_device_starts_in_read_mode() -> None:
+    from custom_components.zendure_ha.distribution import Distribution
+    from custom_components.zendure_ha.zendure.driver import ZendureDriver
+
+    async def scenario() -> list[dict]:
+        hass = fake_hass()
+        driver = ZendureDriver(hass, "entry", [], Distribution(hass, "entry"))
+        found: list[dict] = []
+        driver.on_discovered = found.append
+        driver.discover("SN_TEST", "solarFlow2400AC", "dev_test", "pk_test")  # mDNS, cloud and BLE call it like this
+        driver.discover("SN_TEST2", "solarFlow2400AC", "dev_test2", "pk_test", allow_control=False)  # a newcomer on the own broker
+        return found
+
+    found = asyncio.run(scenario())
+    assert found[0]["allow_control"] is False and found[1]["allow_control"] is False, "discovery stores read mode, never True"
+    assert control_device_from(found[0]).allow_control is False
+
+
+def control_device_from(data: dict) -> ZendureSolarFlow:
+    async def build() -> ZendureSolarFlow:
+        d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_T1", dict(data), "SF2400 AC", 2400, -2400)
+        d.unload()
+        return d
+
+    return asyncio.run(build())
+
+
+def test_a_device_added_in_the_dialog_starts_in_read_mode() -> None:
+    import custom_components.zendure_ha.config_flow as flow
+
+    device_flow = flow.DeviceSubentryFlow()
+    device_flow._get_entry = lambda: SimpleNamespace(entry_id="entry", subentries={})
+    device_flow.async_create_entry = lambda title, data: data
+    data = asyncio.run(device_flow.async_step_user({"sn": "SN_TEST", "product": "solarFlow2400AC"}))
+    assert "allow_control" not in data and control_device_from(data).allow_control is False
+
+
+def test_a_migrated_device_starts_in_read_mode(monkeypatch) -> None:
+    import custom_components.zendure_ha.migration as migration_module
+
+    old = SimpleNamespace(id="d1", via_device_id=None, model_id="pk_test", model="SolarFlow 2400 AC", name="old", serial_number="SN_TEST", hw_version="dev_test", identifiers={("zendure_ha", "dev_test"), ("zendure_ha", "SN_TEST")}, connections=set())
+    registry = SimpleNamespace(async_update_device=lambda *a, **k: None, async_get_device=lambda **k: None)
+    monkeypatch.setattr(migration_module.dr, "async_entries_for_config_entry", lambda reg, entry_id: [old], raising=False)
+    monkeypatch.setattr(migration_module.dr, "async_get", lambda hass: registry, raising=False)
+    m = migration_module.Migration.__new__(migration_module.Migration)
+    m.hass, m.entry, m.devices = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda domain: [])), SimpleNamespace(entry_id="entry"), registry
+    m.rename_entities = lambda *a: None
+    (sub,) = m.migrate_devices()
+    assert "allow_control" not in sub.data and control_device_from(dict(sub.data)).allow_control is False
+
+
+def test_a_stored_allow_control_stays_on_through_the_coordinator() -> None:
+    from test_coordinator import _coord, _sub
+
+    async def run() -> None:
+        coord, entry = _coord(_sub("01Z", "zendure", "SF800_88", product="solarFlow800", sn="SN_TEST", device_id="dev_test", prodkey="pk_test", allow_control=True))
+        coord.sync_devices()
+        device = coord.zendure.devices["SN_TEST"]
+        coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], data={**entry.subentries["01Z"].data, "ip": ""})  # an update that does not touch it
+        coord.sync_devices()
+        assert entry.subentries["01Z"].data["allow_control"] is True and device.allow_control is True and device in coord.distribution.devices
+        device.unload()
+
+    asyncio.run(run())
+
+
+def entity_device(allow: bool) -> ZendureSolarFlow:
+    d = control_device(allow)
+    d.connection = ConnectionType.LOCAL
+    d.update_properties({"properties": {"autoHeat": 0, "autoRecover": 0}}, time.time())  # select and switch come with the first report
+    return d
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_a_blocked_number_keeps_its_value(allow, sent) -> None:
+    async def scenario() -> tuple:
+        d = entity_device(allow)
+        number = d.entities["minSoc"]
+        before = number._attr_native_value
+        await number.async_set_native_value(20)
+        return before, number._attr_native_value, len(d.mqtt.published)
+
+    before, after, published = asyncio.run(scenario())
+    assert (after == before, published) == ((not allow), sent) and (allow is False or after == 20)
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_a_blocked_select_keeps_its_option(allow, sent) -> None:
+    async def scenario() -> tuple:
+        d = entity_device(allow)
+        select = d.entities["autoHeat"]
+        await select.async_select_option("on")
+        return select._attr_current_option, select.value, len(d.mqtt.published)
+
+    assert asyncio.run(scenario()) == (("on", 1, 1) if allow else ("off", 0, 0))
+
+
+@pytest.mark.parametrize(("allow", "sent"), [(False, 0), (True, 1)])
+def test_a_blocked_switch_keeps_its_state(allow, sent) -> None:
+    async def scenario() -> tuple:
+        d = entity_device(allow)
+        switch = d.entities["autoRecover"]
+        await switch.async_turn_on()
+        return switch._attr_is_on, len(d.mqtt.published)
+
+    assert asyncio.run(scenario()) == (allow, sent)
+
+
+# B4 second follow-up: zenSDK and BLE decide when a write is made, the move to the own broker after a blocked run, the dialog default
+
+
+@pytest.mark.parametrize("connection", [ConnectionType.ZENSDK, ConnectionType.BLE])
+def test_switching_control_off_on_zensdk_and_ble_sends_the_last_0_w(monkeypatch, caplog, connection) -> None:
+    from test_coordinator import _coord, _sub
+
+    async def run() -> tuple:
+        session, ble = CountingSession(), CountingBle()
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
+        coord, entry = _coord(_sub("01Z", "zendure", "SF800_88", product="solarFlow800", sn="SN_TEST", device_id="dev_test", prodkey="pk_test", allow_control=True))
+        coord.sync_devices()
+        device = coord.zendure.devices["SN_TEST"]
+        device.unload()  # the device task by hand
+        device.connection, device.ip, device._ble_client, device.hems_state = connection, "192.0.2.1", ble, True
+        coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], data={**entry.subentries["01Z"].data, "allow_control": False})
+        coord.sync_devices()  # power_off queues the 0 W and hemsState 0 while still allowed, then the flag drops
+        assert device.allow_control is False
+        await drain(device)
+        device.entity_write(device.entities["minSoc"], 150)  # after: blocked, not even queued
+        await drain(device)
+        return session.posts, [m["properties"] for m in ble.written]
+
+    caplog.set_level(logging.INFO)
+    posts, written = asyncio.run(run())
+    if connection == ConnectionType.ZENSDK:
+        assert posts == ["http://192.0.2.1/properties/write"] * 2 and written == []
+    else:
+        assert posts == [] and written == [{"acMode": 2, "outputLimit": 0, "inputLimit": 0}, {"hemsState": 0}]
+    sends = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ZENDURE SEND")]
+    blocked = [r.getMessage() for r in caplog.records if r.getMessage().startswith("ZENDURE BLOCKED")]
+    assert len(sends) == 2 and len(blocked) == 1 and "entity minSoc" in blocked[0], (sends, blocked)  # once each, where it is decided or sent
+    no_address_in_zendure_lines(caplog)
+
+
+def test_a_write_made_while_blocked_is_never_sent(monkeypatch) -> None:
+    # decided when it is made: switched on before the device task runs, the blocked write still does not go
+    async def scenario() -> list:
+        session = CountingSession()
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        d = control_device(False)
+        d.connection = ConnectionType.ZENSDK
+        d.properties_write({"minSoc": 150})
+        d.allow_control = True
+        await drain(d)
+        return session.posts
+
+    assert asyncio.run(scenario()) == []
+
+
+def test_the_move_to_the_own_broker_comes_once_control_is_on(caplog) -> None:
+    async def scenario() -> list:
+        driver = SimpleNamespace(broker=SimpleNamespace(server=object()), broker_host="192.0.2.2", devices={})
+        d = control_device(False)
+        d.driver, d.mqtt, d.esp_version = driver, None, 0x3000
+        session = CountingSession()
+        for _ in range(3):
+            await d._to_own_broker(session)
+        assert session.posts == [] and sum("ZENDURE BLOCKED" in r.getMessage() for r in caplog.records) == 1, "one warning over several polls"
+        d.allow_control = True
+        for _ in range(3):
+            await d._to_own_broker(session)
+        return session.posts
+
+    caplog.set_level(logging.INFO)
+    assert asyncio.run(scenario()) == ["http://192.0.2.1/rpc"], "switched on later, moved once"
+
+
+def test_a_subentry_without_the_key_leaves_the_fleet() -> None:
+    # coordinator.py: a subentry whose data lost the key (written without it) counts as off
+    from test_coordinator import _coord, _sub
+
+    async def run() -> None:
+        coord, entry = _coord(_sub("01Z", "zendure", "SF800_88", product="solarFlow800", sn="SN_TEST", device_id="dev_test", prodkey="pk_test", allow_control=True))
+        coord.sync_devices()
+        device = coord.zendure.devices["SN_TEST"]
+        assert device in coord.distribution.devices
+        coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], data={k: v for k, v in entry.subentries["01Z"].data.items() if k != "allow_control"})
+        coord.sync_devices()
+        assert device.allow_control is False and device not in coord.distribution.devices
+        device.unload()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("stored", "shown"), [(None, False), (True, True), (False, False)])
+def test_the_reconfigure_form_shows_allow_control_off_unless_stored(stored, shown) -> None:
+    import custom_components.zendure_ha.config_flow as flow
+
+    data = {"product": "solarFlow800Pro", "sn": "SN_TEST", "ip": "", "blemac": "", **({} if stored is None else {"allow_control": stored})}
+    sub = SimpleNamespace(data=data, title="SF800Pro_ST")
+    device_flow = flow.DeviceSubentryFlow()
+    device_flow.hass = SimpleNamespace(data={})
+    device_flow._get_reconfigure_subentry = lambda: sub
+    device_flow._get_entry = lambda: SimpleNamespace(entry_id="entry")
+    device_flow.add_suggested_values_to_schema = lambda schema, suggested: suggested
+    device_flow.async_show_form = lambda **kwargs: kwargs
+    assert device_flow.reconfigure_form({})["data_schema"]["allow_control"] is shown
+
+
+# B4 finding 4: a write taken off the queue and put back after a recovery is decided again; switching off reaches an offline device
+
+
+class BodySession(CountingSession):
+    def __init__(self) -> None:
+        super().__init__()
+        self.bodies: list[dict] = []
+
+    def post(self, url: str, data=None, headers=None, timeout=None) -> Response:
+        self.bodies.append({k: v for k, v in json.loads(data)["properties"].items()})
+        return super().post(url, data, headers, timeout)
+
+
+@pytest.mark.parametrize("connection", [ConnectionType.ZENSDK, ConnectionType.BLE])
+def test_switching_off_during_a_recovery_sends_the_0_w_and_not_the_old_setpoint(monkeypatch, connection) -> None:
+    from test_coordinator import _coord, _sub
+
+    async def run() -> list[dict]:
+        session, ble = BodySession(), CountingBle()
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
+        coord, entry = _coord(_sub("01Z", "zendure", "SF800_88", product="solarFlow800", sn="SN_TEST", device_id="dev_test", prodkey="pk_test", allow_control=True))
+        coord.sync_devices()
+        device = coord.zendure.devices["SN_TEST"]
+        device.ip, device._ble_client, device.hems_state = "192.0.2.1", ble, True
+
+        async def recover() -> None:
+            # while the device is being recovered, the user switches control off; then it is back
+            coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], data={**entry.subentries["01Z"].data, "allow_control": False})
+            coord.sync_devices()
+            device.connection, device._msg_update = connection, time.time()
+
+        device.cmd_recover = recover
+        device.connection, device._msg_update = connection, 0.0  # stale: the task marks it offline when it takes the next command
+        device.queue_write(Command.POWER, zendure_module._limits(500))  # the setpoint, made while allowed
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if device.device_queue.empty() and device.allow_control is False and (session.bodies or ble.written):
+                break
+        await asyncio.sleep(0.05)
+        device._ble_client = None  # nothing to disconnect in the test
+        device.unload()
+        return session.bodies if connection == ConnectionType.ZENSDK else [m["properties"] for m in ble.written]
+
+    assert asyncio.run(run()) == [{"acMode": 2, "outputLimit": 0, "inputLimit": 0}, {"hemsState": 0}], "the 0 W and hemsState 0 after the recovery, never the old 500 W"
+
+
 def zensdk_device(monkeypatch, session: Session) -> ZendureSolarFlow:
     monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
     d = make_device()
@@ -354,3 +937,27 @@ def test_manual_power_set_after_the_start_is_the_setpoint() -> None:
     asyncio.run(dist.entities["manual_power"].async_set_native_value(500))
     assert dist.manual_power == 500 and dist.entities["manual_power"]._attr_native_value == 500
     assert 450 <= first_cycle(dist, 10) <= 500, "the knob set after the start drives the fleet as before"
+
+
+# B4 with B4a: read_only stays the hard outer gate; allowed by allow_control, a write it stops logs ZENDURE READ ONLY and never ZENDURE SEND
+
+
+@pytest.mark.parametrize("connection", [ConnectionType.LOCAL, ConnectionType.ZENSDK, ConnectionType.BLE])
+def test_read_only_stops_an_allowed_write_without_a_send_line(monkeypatch, caplog, connection) -> None:
+    async def scenario() -> tuple:
+        session, ble = CountingSession(), CountingBle()
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
+        d = control_device(True)
+        d.driver = SimpleNamespace(read_only=True, devices={})
+        d.connection, d._ble_client = connection, ble
+        d.properties_write({"minSoc": 150})
+        await drain(d)
+        return d.mqtt.published, session.posts, ble.written
+
+    caplog.set_level(logging.INFO)
+    assert asyncio.run(scenario()) == ([], [], [])
+    lines = [r.getMessage() for r in caplog.records if "ZENDURE" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].startswith("ZENDURE READ ONLY"), lines

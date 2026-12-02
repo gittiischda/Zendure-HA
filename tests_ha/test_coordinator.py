@@ -22,7 +22,8 @@ async def setup(hass, *subs: dict, data: dict | None = None) -> tuple[Coordinato
 
 
 async def test_devices_are_built_from_the_subentries(hass) -> None:  # noqa: ANN001
-    coord, entry = await setup(hass, subentry(SF, "Hyper2000_22"), subentry({"product": "Hub 1200", "sn": "HOA1BKTV88", "device_id": "hub1", "prodkey": "73bkTV"}, "Hub1200_88"))
+    # both steered by the fleet: control on (read mode is the default)
+    coord, entry = await setup(hass, subentry({**SF, "allow_control": True}, "Hyper2000_22"), subentry({"product": "Hub 1200", "sn": "HOA1BKTV88", "device_id": "hub1", "prodkey": "73bkTV", "allow_control": True}, "Hub1200_88"))
     zendure = coord.zendure
     assert set(zendure.devices) == {"EOK1GDA3K22", "HOA1BKTV88"}
     hyper, hub = zendure.devices["EOK1GDA3K22"], zendure.devices["HOA1BKTV88"]
@@ -45,7 +46,7 @@ async def test_discovery_adds_a_subentry_and_builds_the_device(hass) -> None:  #
     zendure.discover("EOK1GDA3M22", "Hyper 2000", "dev2", "gDa3tb")  # same two-character tail as the existing Hyper: the newcomer grows
     await hass.async_block_till_done()
     subs = {s.title: s for s in entry.subentries.values()}
-    assert "Hyper2000_M22" in subs and dict(subs["Hyper2000_M22"].data) == {"sn": "EOK1GDA3M22", "product": "Hyper 2000", "device_id": "dev2", "prodkey": "gDa3tb", "ip": "", "blemac": "", "stable_name": "Hyper2000_M22", "batteries": {}, "allow_control": True}
+    assert "Hyper2000_M22" in subs and dict(subs["Hyper2000_M22"].data) == {"sn": "EOK1GDA3M22", "product": "Hyper 2000", "device_id": "dev2", "prodkey": "gDa3tb", "ip": "", "blemac": "", "stable_name": "Hyper2000_M22", "batteries": {}, "allow_control": False}, "a found device starts in read mode"
     assert "EOK1GDA3M22" in zendure.devices and zendure.devices["EOK1GDA3M22"].name == "Hyper2000_M22"
 
     zendure.discover("EOK1GDA3M22", "Hyper 2000", "dev2", "gDa3tb")  # a second announcement changes nothing
@@ -192,14 +193,14 @@ def _command_sent(coord: Coordinator) -> int:
 
 
 async def test_read_only_is_off_on_a_new_setup(hass) -> None:  # noqa: ANN001
-    coord, _ = await setup(hass, subentry(SF, "Hyper2000_22"))
+    coord, _ = await setup(hass, subentry({**SF, "allow_control": True}, "Hyper2000_22"))  # control on: only read_only may block here
     assert coord.zendure.read_only is False
     assert _command_sent(coord) == 1, "nothing blocked"
     await coord.unload()
 
 
 async def test_a_stored_read_only_survives_a_restart(hass) -> None:  # noqa: ANN001
-    coord, entry = await setup(hass, subentry(SF, "Hyper2000_22"), data={"distribution": {"max_kw": 12.0}, "zendure": {"mqtt_host": "10.0.0.5", "mqtt_log": False, "read_only": True}})
+    coord, entry = await setup(hass, subentry({**SF, "allow_control": True}, "Hyper2000_22"), data={"distribution": {"max_kw": 12.0}, "zendure": {"mqtt_host": "10.0.0.5", "mqtt_log": False, "read_only": True}})  # control on: the 0 comes from read_only
     assert coord.zendure.read_only is True and _command_sent(coord) == 0
     await coord.unload()
     # the restart: the same stored entry set up again

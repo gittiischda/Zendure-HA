@@ -237,7 +237,7 @@ class ZendureDriver(Driver):
         if self.on_unload is not None:
             self.on_unload(self)
 
-    def discover(self, sn: str, product: str, device_id: str = "", prodkey: str = "", ip: str = "", blemac: str = "", allow_control: bool = True) -> None:
+    def discover(self, sn: str, product: str, device_id: str = "", prodkey: str = "", ip: str = "", blemac: str = "", allow_control: bool = False) -> None:
         # a device the cloud, the broker, mDNS or Bluetooth told us about; the coordinator turns it into a subentry, which comes back through init_device
         # without a serial there is nothing to identify: a meter reader reports the meter it reads, not itself; a device known on either serial is no newcomer
         if self.on_discovered is None or not sn or self.device_by_serial(sn) is not None:
@@ -248,7 +248,7 @@ class ZendureDriver(Driver):
             return
         _LOGGER.info("Found Zendure device: %s (%s)", sn, product)
         ip = ip or self._ips.pop(sn, "") or self._ips.pop(device_id, "")  # an address mDNS saw before the cloud or the broker named the device
-        # a newcomer on the own broker only reports until the user lets the fleet steer it
+        # read mode: a found device only reports until the user lets the fleet steer it; discovery never stores True, a newcomer stores its False
         self.on_discovered({"sn": sn, "product": product, "device_id": device_id, "prodkey": prodkey, "ip": ip, "blemac": blemac, **({} if allow_control else {"allow_control": False}), "family": row.family})
 
     @classmethod

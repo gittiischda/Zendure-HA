@@ -92,7 +92,7 @@ class ProfileCharge(PowerProfile):
 class DistributionDevice(EntityDevice):
     """Generic contract only; the vendor implements the behavior and keeps every field and state truthful."""
 
-    allow_control = True  # the fleet steers it; a brand whose control is not confirmed on a device leaves that to the user
+    allow_control = False  # off by default (read mode): only a device the user allows is steered by the fleet
     POWER_SET = 40  # W: the measured power is this close to the setpoint, the command is in
     POWER_MAX_TIME = 10  # s: or this long after the command
     HOLD_S = 2.0  # s a device is left alone after a command
@@ -143,6 +143,10 @@ class DistributionDevice(EntityDevice):
 
     def power_off(self) -> None:
         """Vendor contract: end the control mode; the device returns to its own behavior."""
+
+    def control_off(self) -> None:
+        """allow_control switched off: the last power_off; a vendor may also reach a device that is offline right now."""
+        self.power_off()
 
     def set_state(self, state: DeviceState) -> None:
         if state != self.state:

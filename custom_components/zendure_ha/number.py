@@ -55,7 +55,9 @@ class HaNumber(NumberEntity, HaEntity):
     async def async_set_native_value(self, value: float) -> None:
         # optimistic update: soc knobs are not echoed back by the device, without this the UI never reflects the change
         raw = self._round(value / self.factor)
-        await self._invoke(self._on_changed or self.device.entity_write, self, raw)
+        if await self._invoke(self._on_changed or self.device.entity_write, self, raw) is False:
+            self.async_write_ha_state()  # blocked in read mode: the old value is shown again
+            return
         self.update_value(raw)
 
     def update_range(self, minimum: float, maximum: float) -> None:

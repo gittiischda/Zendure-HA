@@ -41,6 +41,7 @@ POLL_TIMEOUT = ClientTimeout(total=2)  # the report GET only: over weak wifi an 
 ZENSDK_FAIL_POLLS = 3  # failed zenSDK polls in a row before the device counts as offline: one lost answer over weak wifi is no lost device
 OFFLINE_TIMEOUT = 2400.0  # some devices report in bursts with more than a minute of silence in between
 LAST_RECEIVED_S = 30.0  # the last_received state is written at most this often: one recorder row per report would be too many
+READ_TOPICS = ("properties/read",)  # the broker topics that only read: every other one writes and is gated by allow_control
 STREAM_TIMEOUT = 60.0  # zenSDK is polled every 2 s and BLE pushes continuously: this long without a report is a lost device, not a burst
 
 # the smartMode a fleet mode wants with the off-grid socket on, per sign of the setpoint (charging, 0 W, delivering): 1 feeds the socket from the battery, 0 runs it through the grid side, None writes nothing
@@ -92,7 +93,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         ZendureDevice.__init__(self, hass, driver, subentry_id, name, data, model)
         DistributionDevice.__init__(self, hass, data["sn"], [ProfileDischarge(pwr_max), ProfileCharge(pwr_min)], name, subentry_id)
         self.connection = ConnectionType.OFFLINE
-        self.allow_control: bool = data.get("allow_control", True)  # on by default: off, the device only reports and stays out of the fleet
+        self.allow_control: bool = data.get("allow_control", False)  # off by default (read mode): the device only reports, stays out of the fleet and gets no write
         self.entities["output_limit"].update_range(0, abs(pwr_max))
         self.entities["input_limit"].update_range(0, abs(pwr_min))
         self.entities["charge_max_power"].update_range(0, abs(pwr_min))
@@ -102,6 +103,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         self._zensdk_failed = 0  # failed zenSDK polls in a row
         self._received_written = 0.0  # when last_received was last written (throttle)
         self._own_broker_set = False  # a zenSDK 3 device reachable over HTTP is moved to the own broker once per run
+        self._own_broker_blocked = False  # the move was blocked in read mode: warned once this run
         self.mqtt: mqtt.Client | None = None
         self.batteries: dict[str, ZendureBattery] = {}
         self.battery_names: dict[str, str] = dict(data.get("batteries", {}))  # pack serial -> name, fixed at first sight like the device name
@@ -217,13 +219,20 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         """Send a JSON command to the device via MQTT."""
         if not self.mqtt or not self.device_key:
             return
+        # only a read passes with allow_control off; every other topic (properties/write, function/invoke) writes
+        if (write := topic not in READ_TOPICS) and not self.control_allowed():
+            self.log_blocked(f"mqtt {topic}")
+            return
+        path = f"mqtt {topic}"
         self._msg_id += 1
         command["messageId"] = self._msg_id
         command["timestamp"] = int(time.time())
         command["deviceId"] = self.device_key
         topic = f"iot/{self.prodkey}/{self.device_key}/{topic}"
         payload = json.dumps(command, default=lambda o: o.__dict__)
-        if transmit(self.driver, topic, self.name):
+        if transmit(self.driver, topic, self.name):  # read_only, the hard gate of the entry
+            if write:
+                self.log_send(path)
             self.mqtt.publish(topic, payload)
 
     def mqtt_power(self, watts: int) -> None:
@@ -233,11 +242,15 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     def mqtt_power_off(self) -> None:
         self.mqtt_publish("properties/write", _limits(0))
 
-    def entity_write(self, entity, value):
+    def entity_write(self, entity, value) -> bool:
+        # read mode: False, and the entity keeps its old value
+        if not self.control_allowed():
+            return self.write_allowed(f"entity {entity.vendor_id}")
         self.properties_write({entity.vendor_id: value})
         # HEMS keeps its own copy of the SoC limits: zenSDK 3 fetches them again from the API shortly after the write
         if entity.vendor_id in ("minSoc", "socSet") and self.esp_version >= 0x3000 and hasattr(self.hass.loop, "call_later"):
             self.hass.loop.call_later(2, self.mqtt_publish, "function/invoke", {"function": "fetchHems", "arguments": {}})
+        return True
 
     def properties_write(self, properties: dict) -> None:
         # a property write over the device's own way: the broker, or the zenSDK / BLE queue
@@ -245,7 +258,15 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         if self.connection in [ConnectionType.CLOUD, ConnectionType.LOCAL]:
             self.mqtt_publish("properties/write", command)
         elif self.connection != ConnectionType.OFFLINE:
-            self.device_queue.put_nowait((Command.WRITE, command))
+            self.queue_write(Command.WRITE, command)
+
+    def queue_write(self, cmd: Command, payload: dict) -> None:
+        # zenSDK and BLE send later from the device task: the permission is decided now, when the write is made. A write made while allowed
+        # is sent also when control is switched off before the task gets to it (the last 0 W); one made while blocked is never queued
+        if self.control_allowed():
+            self.device_queue.put_nowait((cmd, payload))  # ZENDURE SEND is logged when it goes
+        else:
+            self.log_blocked("zensdk properties/write" if self.connection == ConnectionType.ZENSDK else "ble write")
 
     def smart_mode_follow(self, watts: int, mode: DistributionMode) -> None:
         # only with the off-grid socket on (normal or eco): smartMode written once per change of the wanted value, and not when the device already reports it
@@ -283,18 +304,27 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         if self.connection in [ConnectionType.CLOUD, ConnectionType.LOCAL]:
             self.mqtt_power(watts)
         elif self.connection != ConnectionType.OFFLINE:
-            self.device_queue.put_nowait((Command.POWER, _limits(watts)))
+            self.queue_write(Command.POWER, _limits(watts))
         else:
             return self.power_actual
         self.set_state(DeviceState.SENT)  # the state machine follows our setpoint only: SENT, CONFIRM on the reply, ACTIVE once the power follows
         return self.power_actual
+
+    def control_off(self) -> None:
+        # control switched off: an offline device gets its 0 W (and hemsState 0) queued too, while still allowed, so it goes once the device is back
+        if self.connection == ConnectionType.OFFLINE:
+            self.queue_write(Command.POWER, _limits(0))
+            if self.hems_state:
+                self.hems_state = False
+                self.queue_write(Command.WRITE, {"properties": {"hemsState": 0}})
+        self.power_off()
 
     def power_off(self) -> None:
         # hems overrules the settings while its flag is up: 0 W first, then the flag down on its own write
         if self.connection in [ConnectionType.CLOUD, ConnectionType.LOCAL]:
             self.mqtt_power_off()
         elif self.connection != ConnectionType.OFFLINE:
-            self.device_queue.put_nowait((Command.POWER, _limits(0)))
+            self.queue_write(Command.POWER, _limits(0))
         # the hems flag down on its own write after the 0 W, only when the device reports it up
         if self.hems_state:
             self.hems_state = False
@@ -418,7 +448,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
                         await self.cmd_recover()
                         # back in: the command that came while offline goes again, over the way the next round picks
                         if self.connection != ConnectionType.OFFLINE and value is not None:
-                            self.device_queue.put_nowait((cmd, value))
+                            self.queue_write(cmd, value)  # decided again: control may have been switched off meanwhile
                         # no way back in while it still counted: it stops counting, with no power, until a report brings it back
                         if self.connection == ConnectionType.OFFLINE and self.state > DeviceState.EXTERNAL:
                             self.power_actual = 0
@@ -452,7 +482,9 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             session = async_get_clientsession(self.hass)
 
             # do the command; the local API rejects a body without the serial and a message id
+            # read_only is the hard gate here; allow_control was decided when queue_write queued it, and only an allowed write is queued
             if payload and transmit(self.driver, "POST /properties/write", self.name):
+                self.log_send("zensdk properties/write")
                 self._msg_id += 1
                 body = json.dumps({**payload, "sn": self.sn, "id": self._msg_id})
                 async with session.post(f"http://{self.ip}/properties/write", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
@@ -483,9 +515,15 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         # the integration runs the broker and this zenSDK 3 device is reachable over HTTP but not on it: point it here. Mqtt.SetConfig reboots the device, so once per run
         if self._own_broker_set or self.mqtt is not None or self.esp_version < 0x3000 or self.driver is None or self.driver.broker.server is None:
             return
+        if not self.control_allowed():
+            if not self._own_broker_blocked:  # the warning once per run, not once per poll; switched on later, the move still comes
+                self._own_broker_blocked = True
+                self.log_blocked("zensdk rpc Mqtt.SetConfig")
+            return
         self._own_broker_set = True
         body = json.dumps({"id": 1, "src": "em", "method": "Mqtt.SetConfig", "sn": self.sn, "params": {"config": {"server": self.driver.broker_host}}})
         if transmit(self.driver, "POST /rpc Mqtt.SetConfig", self.name):
+            self.log_send("zensdk rpc Mqtt.SetConfig")
             try:
                 async with session.post(f"http://{self.ip}/rpc", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
                     _LOGGER.info("Zendure %s: moved to the own broker %s (HTTP %s)", self.device_id, self.driver.broker_host, response.status)
@@ -495,7 +533,9 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     async def cmd_ble(self, payload: Any) -> None:
         if not await self._ble_connect():
             return
-        if payload:
+        # only queue_write queues one, and only an allowed one; read_only is checked here too, so ZENDURE SEND is never logged for a write it stops
+        if payload and transmit(self.driver, "BLE write", self.name):
+            self.log_send("ble write")
             await self._ble_command(payload, "write")
 
     async def cmd_recover(self) -> None:

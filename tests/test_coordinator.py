@@ -220,9 +220,13 @@ def test_a_device_is_built_from_its_subentry_and_follows_it() -> None:
         coord, entry = _coord(_sub("01Z", "zendure", "SF800_88", product="solarFlow800", sn="WOB1NHMAEA88", device_id="dev1", prodkey="a4ss5P"))
         coord.sync_devices()
         device = coord.zendure.devices["WOB1NHMAEA88"]
-        assert device in coord.devices and device in coord.distribution.devices and device.name == "SF800_88"
+        # a new device starts in read mode: out of the fleet, allow_control off
+        assert device in coord.devices and device not in coord.distribution.devices and device.name == "SF800_88"
         assert entry.subentries["01Z"].data["stable_name"] == "SF800_88", "the name the ids are built on is kept in the subentry"
-        assert entry.subentries["01Z"].data["allow_control"] is True, "what the build knows reaches the subentry right after it"
+        assert entry.subentries["01Z"].data["allow_control"] is False, "what the build knows reaches the subentry right after it"
+        coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], data={**entry.subentries["01Z"].data, "allow_control": True})
+        coord.sync_devices()
+        assert device.allow_control is True and device in coord.distribution.devices
 
         # a rename changes only what is shown
         coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], title="Garage")

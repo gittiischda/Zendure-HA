@@ -28,7 +28,7 @@ class FakeMqtt:
 
 
 def make_device() -> ZendureSolarFlow:
-    d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9"}, "SF2400 AC", 2400, -2400)
+    d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9", "allow_control": True}, "SF2400 AC", 2400, -2400)
     d.unload()  # the rounds are driven by hand
     for e in d.entities.values():
         if e is not None:
@@ -111,7 +111,7 @@ def test_the_device_loop_refreshes_connection_status(monkeypatch) -> None:
             return False
 
         monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_down)
-        d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9"}, "SF2400 AC", 2400, -2400)
+        d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9", "allow_control": True}, "SF2400 AC", 2400, -2400)
         for e in d.entities.values():
             if e is not None:
                 e.hass = None

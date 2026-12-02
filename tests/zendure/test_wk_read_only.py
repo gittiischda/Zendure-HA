@@ -102,7 +102,7 @@ class FakeBle:
 
 def make_device(read_only: bool, **driver) -> ZendureSolarFlow:
     # built without a driver (no registry), then given one that only carries what the tested path reads
-    d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9"}, "SF2400 AC", 2400, -2400)
+    d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9", "allow_control": True}, "SF2400 AC", 2400, -2400)  # control on: B4's allow_control is off by default, these tests are about read_only
     d.unload()  # the rounds are driven by hand
     for e in d.entities.values():
         if e is not None:

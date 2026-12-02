@@ -66,7 +66,7 @@ class FakeSession:
 
 
 def make_device(model: str = "SF2400 AC", cls: type = ZendureSolarFlow) -> ZendureSolarFlow:
-    d = cls(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9"}, model, 2400, -2400)
+    d = cls(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9", "allow_control": True}, model, 2400, -2400)
     for e in d.entities.values():
         e.hass = None
     d.mqtt = FakeMqtt()
@@ -477,7 +477,7 @@ def make_broker_device(esp: int) -> ZendureSolarFlow:
     driver = ZendureDriver(hass, "entry", [], Distribution(hass, "entry"))
     driver.broker_host = "192.168.1.250"
     driver.broker.server = object()  # the own broker is running
-    d = ZendureSolarFlow(hass, driver, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9"}, "SF2400 AC", 2400, -2400)
+    d = ZendureSolarFlow(hass, driver, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9", "allow_control": True}, "SF2400 AC", 2400, -2400)
     for e in d.entities.values():
         e.hass = None
     d.ip = "1.2.3.4"
