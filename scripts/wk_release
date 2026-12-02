@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Build (and, only with --publish, release) a local wk version of this fork, e.g. 2.0.0-wk1.
+# See WK-RELEASE.md. Without --publish nothing leaves this machine except a fetch: the script checks, builds
+# dist/zendure_ha.zip and prints the commands it would run.
+#
+# Usage: scripts/wk_release VERSION [--publish]
+#   VERSION    X.Y.Z-wkN; custom_components/zendure_ha/manifest.json must already carry it (a reviewed commit)
+#   --publish  tag, push the tag and create the GitHub release as a pre-release with the zip (lead only)
+# Environment, for the tests only (the lead never sets them): WK_REMOTE (default fork), WK_REPO (default
+# gittiischda/Zendure-HA), WK_BRANCH (default wk/v2), WK_REMOTE_URL (a non-GitHub remote URL to accept)
+set -euo pipefail
+
+VERSION="${1:-}"
+PUBLISH=0
+[ "${2:-}" = "--publish" ] && PUBLISH=1
+REMOTE="${WK_REMOTE:-fork}"
+REPO="${WK_REPO:-gittiischda/Zendure-HA}"
+BRANCH="${WK_BRANCH:-wk/v2}"
+COMPONENT="custom_components/zendure_ha"
+
+fail() { echo "wk_release: $*" >&2; exit 2; }
+
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-wk[0-9]+$ ]] || fail "version must look like 2.0.0-wk1, got '$VERSION'"
+ROOT="$(git rev-parse --show-toplevel)" || fail "not in a git repository"
+cd "$ROOT"
+[ -f "$COMPONENT/manifest.json" ] || fail "no $COMPONENT/manifest.json here"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "working tree has uncommitted changes"
+
+# only the reviewed state goes out: the remote must be this fork, and HEAD must be the tip of its release branch
+URL="$(git remote get-url "$REMOTE" 2>/dev/null)" || fail "no remote '$REMOTE'"
+# only the GitHub URL of REPO, https or ssh; WK_REMOTE_URL lets the tests name their local bare remote instead
+URL_NORM="$(printf '%s' "$URL" | sed -E 's#\.git$##; s#/+$##' | tr 'A-Z' 'a-z')"
+REPO_NORM="$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')"
+case "$URL_NORM" in
+  "https://github.com/$REPO_NORM"|"git@github.com:$REPO_NORM"|"ssh://git@github.com/$REPO_NORM") ;;
+  *) [ -n "${WK_REMOTE_URL:-}" ] && [ "$URL" = "$WK_REMOTE_URL" ] || fail "remote '$REMOTE' points to '$URL', not the GitHub repository $REPO" ;;
+esac
+git fetch -q "$REMOTE" "refs/heads/$BRANCH" || fail "cannot fetch $BRANCH from $REMOTE"
+TIP="$(git rev-parse FETCH_HEAD)"
+COMMIT="$(git rev-parse HEAD)"
+[ "$COMMIT" = "$TIP" ] || fail "HEAD $COMMIT is not the tip of $REMOTE/$BRANCH ($TIP): release only the reviewed, pushed branch"
+
+MANIFEST_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$COMPONENT/manifest.json")"
+[ "$MANIFEST_VERSION" = "$VERSION" ] || fail "manifest.json says '$MANIFEST_VERSION', not '$VERSION': bump it in a commit first"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("zip_release") and d.get("filename")=="zendure_ha.zip" else 1)' hacs.json \
+  || fail "hacs.json must have zip_release true and filename zendure_ha.zip"
+
+git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null && fail "tag $VERSION exists locally"
+if git ls-remote --exit-code --tags "$REMOTE" "refs/tags/$VERSION" >/dev/null 2>&1; then
+  fail "tag $VERSION exists on $REMOTE"
+fi
+
+mkdir -p dist
+ZIP="dist/zendure_ha.zip"
+rm -f "$ZIP"
+# only tracked files, the integration files at the zip root: the layout HACS expects for zip_release
+git archive --format=zip -o "$ZIP" "$COMMIT:$COMPONENT"
+unzip -p "$ZIP" manifest.json | python3 -c 'import json,sys; v=json.load(sys.stdin)["version"]; sys.exit(0 if v==sys.argv[1] else 1)' "$VERSION" \
+  || fail "zip has no manifest.json with version $VERSION at its root"
+if unzip -Z1 "$ZIP" | grep -q '__pycache__\|\.pyc$'; then fail "zip contains compiled files"; fi
+SHA="$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"
+FILES="$(unzip -Z1 "$ZIP" | grep -vc '/$')"
+
+NOTES="dist/release-notes.md"
+{
+  echo "Local wk build $VERSION of Zendure-HA, branch $BRANCH, commit $COMMIT."
+  echo
+  echo "Pre-release: HACS offers it only with beta versions shown for this repository, so it is never pushed as an update."
+  echo
+  echo "zendure_ha.zip: $FILES files, SHA-256 $SHA"
+} > "$NOTES"
+
+echo "version:  $VERSION"
+echo "branch:   $REMOTE/$BRANCH"
+echo "commit:   $COMMIT"
+echo "zip:      $ZIP ($FILES files)"
+echo "sha256:   $SHA"
+
+# one argv per step: the same list is printed in a dry run and executed with --publish
+TAG_CMD=(git tag -a "$VERSION" "$COMMIT" -m "Zendure-HA $VERSION")
+PUSH_CMD=(git push "$REMOTE" "refs/tags/$VERSION")
+RELEASE_CMD=(gh release create "$VERSION" "$ZIP" -R "$REPO" --verify-tag --prerelease --latest=false --title "$VERSION" --notes-file "$NOTES")
+
+if [ "$PUBLISH" = 0 ]; then
+  echo "dry run, nothing published. With --publish it runs:"
+  zeige() { printf ' '; printf ' %q' "$@"; echo; }
+  zeige "${TAG_CMD[@]}"
+  zeige "${PUSH_CMD[@]}"
+  zeige "${RELEASE_CMD[@]}"
+  exit 0
+fi
+"${TAG_CMD[@]}"
+"${PUSH_CMD[@]}"
+"${RELEASE_CMD[@]}"
+echo "published $VERSION"
