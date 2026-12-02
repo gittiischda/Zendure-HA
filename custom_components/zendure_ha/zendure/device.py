@@ -135,8 +135,11 @@ class ZendureDevice:
         if self.control_allowed():
             self.log_send(path)
             return True
-        _LOGGER.warning("ZENDURE BLOCKED %s to %s (device_id %s): allow_control is off", path, self.name, self.device_key or "-")
+        self.log_blocked(path)
         return False
+
+    def log_blocked(self, path: str) -> None:
+        _LOGGER.warning("ZENDURE BLOCKED %s to %s (device_id %s): allow_control is off", path, self.name, self.device_key or "-")
 
     def firmware_report(self, payload: dict) -> None:
         # the module versions the device runs; only zenSDK 3 lists its own ESP32 module
