@@ -72,6 +72,8 @@ def test_connection_status_keeps_the_1x_codes() -> None:
         assert e.state == 0  # never heard
         d.connection = ConnectionType.ZENSDK
         d.set_state(DeviceState.EXTERNAL)
+        d.update_properties({"ip": "x"}, time.time())  # a report without data is no sign of life
+        assert d._msg_update == 0.0 and e.state == 0
         d.update_properties({"properties": {"electricLevel": 50}}, time.time())
         assert e.state == 12
         for connection, code in ((ConnectionType.LOCAL, 11), (ConnectionType.CLOUD, 10), (ConnectionType.BLE, 13)):
@@ -84,6 +86,12 @@ def test_connection_status_keeps_the_1x_codes() -> None:
         d.update_properties({"properties": {"hemsState": 0, "socStatus": 1}}, time.time())
         assert e.state == 1  # calibrating wins over the way it is reached, as in 1.x
         d.update_properties({"properties": {"socStatus": 0}}, time.time())
+        assert e.state == 12
+        d.allow_control = False  # only reports, out of the fleet: not steered, as fuse group unused in 1.x
+        d.update_connection_status()
+        assert e.state == 3
+        d.allow_control = True
+        d.update_connection_status()
         assert e.state == 12
         d.set_state(DeviceState.OFFLINE)
         d.update_connection_status()

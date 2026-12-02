@@ -283,13 +283,15 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     CONNECTION_CODES = {ConnectionType.CLOUD: 10, ConnectionType.LOCAL: 11, ConnectionType.ZENSDK: 12, ConnectionType.BLE: 13}
 
     def connection_code(self) -> int:
-        # 0 offline or never heard; 1 calibrating; 2 hems up; else the way the device is reached
+        # 0 offline or never heard; 1 calibrating; 2 hems up; 3 not steered (1.x: fuse group unused, v2: allow_control off); else the way the device is reached
         if self.connection == ConnectionType.OFFLINE or self.state == DeviceState.OFFLINE or self._msg_update == 0.0:
             return 0
         if getattr(self.entities.get("socStatus"), "state", None) == 1:
             return 1
         if self.hems_state:
             return 2
+        if not self.allow_control:
+            return 3  # a device that only reports is no ready device for checks on 1, 10, 11 or 12
         return self.CONNECTION_CODES.get(self.connection, 0)
 
     def update_connection_status(self) -> None:
