@@ -582,6 +582,9 @@
       },
       "soc_status": {
         "name": "Statut d’étalonnage"
+      },
+      "connection_status": {
+        "name": "Statut de connexion"
       }
     },
     "button": {

@@ -582,6 +582,9 @@
       },
       "soc_status": {
         "name": "Kalibrierungsstatus"
+      },
+      "connection_status": {
+        "name": "Verbindungsstatus"
       }
     },
     "button": {

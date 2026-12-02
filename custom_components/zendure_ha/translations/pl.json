@@ -582,6 +582,9 @@
       },
       "soc_status": {
         "name": "Status kalibracji"
+      },
+      "connection_status": {
+        "name": "Stan połączenia"
       }
     },
     "button": {

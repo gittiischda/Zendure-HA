@@ -46,7 +46,7 @@ DEVICE_KEYS: dict[str, str | None] = {
     "hems_state": "hems_state",
     "available_kwh": None,
     "total_kwh": "kwh",
-    "connection_status": None,
+    "connection_status": "connection_status",  # local: kept, the 1.x codes
     "connection": None,
     "ble_adapter": None,
     "remaining_time": None,

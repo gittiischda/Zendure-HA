@@ -1,4 +1,4 @@
-"""Local wk patch G on v2: soc_status and ac_mode kept from 1.x."""
+"""Local wk patch G on v2: soc_status, ac_mode and connection_status kept from 1.x."""
 
 import asyncio
 import json
@@ -65,7 +65,63 @@ def test_ac_mode_is_a_select_with_the_1x_options_and_writes_once() -> None:
     asyncio.run(scenario())
 
 
+def test_connection_status_keeps_the_1x_codes() -> None:
+    async def scenario() -> None:
+        d = make_device()
+        e = d.entities["connection_status"]
+        assert e.state == 0  # never heard
+        d.connection = ConnectionType.ZENSDK
+        d.set_state(DeviceState.EXTERNAL)
+        d.update_properties({"properties": {"electricLevel": 50}}, time.time())
+        assert e.state == 12
+        for connection, code in ((ConnectionType.LOCAL, 11), (ConnectionType.CLOUD, 10), (ConnectionType.BLE, 13)):
+            d.connection = connection
+            d.update_connection_status()
+            assert e.state == code, connection
+        d.connection = ConnectionType.ZENSDK
+        d.update_properties({"properties": {"hemsState": 1}}, time.time())
+        assert e.state == 2
+        d.update_properties({"properties": {"hemsState": 0, "socStatus": 1}}, time.time())
+        assert e.state == 1  # calibrating wins over the way it is reached, as in 1.x
+        d.update_properties({"properties": {"socStatus": 0}}, time.time())
+        assert e.state == 12
+        d.set_state(DeviceState.OFFLINE)
+        d.update_connection_status()
+        assert e.state == 0
+        d.set_state(DeviceState.EXTERNAL)
+        d.connection = ConnectionType.OFFLINE
+        d.update_connection_status()
+        assert e.state == 0
+
+    asyncio.run(scenario())
+
+
+def test_the_device_loop_refreshes_connection_status(monkeypatch) -> None:
+    # a silent zenSDK device goes offline in the loop; the code follows in the same round
+    async def scenario() -> None:
+        async def ble_down(self, read: bool = True) -> bool:
+            return False
+
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_down)
+        d = ZendureSolarFlow(fake_hass(), None, None, "SF2400_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9"}, "SF2400 AC", 2400, -2400)
+        for e in d.entities.values():
+            if e is not None:
+                e.hass = None
+        d.ble_name = None
+        d.connection = ConnectionType.BLE
+        d.update_properties({"properties": {"electricLevel": 50}}, time.time())
+        assert d.entities["connection_status"].state == 13
+        d._msg_update = time.time() - 61
+        deadline = time.time() + 4
+        while time.time() < deadline and d.entities["connection_status"].state != 0:
+            await asyncio.sleep(0.05)
+        assert d.entities["connection_status"].state == 0
+        d.unload()
+
+    asyncio.run(scenario())
+
+
 def test_the_migration_keeps_the_three_entities() -> None:
-    for key in ("soc_status", "ac_mode"):
+    for key in ("soc_status", "ac_mode", "connection_status"):
         assert migration_module.DEVICE_KEYS[key] == key
     assert migration_module.DEVICE_KEYS["next_calibration"] is None  # no successor in the integration: see the HA template sensor proposal
