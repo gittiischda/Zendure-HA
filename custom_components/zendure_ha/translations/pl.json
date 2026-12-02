@@ -231,6 +231,13 @@
           "allow": "Dozwolone",
           "forbidden": "Zabronione"
         }
+      },
+      "ac_mode": {
+        "name": "Tryb AC",
+        "state": {
+          "input": "Wejście",
+          "output": "Wyjście"
+        }
       }
     },
     "number": {
@@ -575,6 +582,12 @@
       },
       "min_vol": {
         "name": "Najniższe napięcie ogniwa"
+      },
+      "soc_status": {
+        "name": "Status kalibracji"
+      },
+      "connection_status": {
+        "name": "Stan połączenia"
       }
     },
     "button": {
