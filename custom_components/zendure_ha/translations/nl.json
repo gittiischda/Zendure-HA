@@ -24,10 +24,12 @@
               "mqtt_port": "Poort",
               "mqtt_user": "Gebruiker",
               "mqtt_psw": "Wachtwoord",
-              "mqtt_log": "MQTT-verkeer loggen"
+              "mqtt_log": "MQTT-verkeer loggen",
+              "read_only": "Alleen lezen"
             },
             "data_description": {
-              "mqtt_log": "Schrijf elk MQTT-bericht naar zendure_ha_mqtt.jsonl in de configuratiemap."
+              "mqtt_log": "Schrijf elk MQTT-bericht naar zendure_ha_mqtt.jsonl in de configuratiemap.",
+              "read_only": "Nooit iets naar de apparaten sturen; alleen uitlezen."
             }
           }
         }
@@ -55,10 +57,12 @@
               "mqtt_port": "Poort",
               "mqtt_user": "Gebruiker",
               "mqtt_psw": "Wachtwoord",
-              "mqtt_log": "MQTT-verkeer loggen"
+              "mqtt_log": "MQTT-verkeer loggen",
+              "read_only": "Alleen lezen"
             },
             "data_description": {
-              "mqtt_log": "Schrijf elk MQTT-bericht naar zendure_ha_mqtt.jsonl in de configuratiemap."
+              "mqtt_log": "Schrijf elk MQTT-bericht naar zendure_ha_mqtt.jsonl in de configuratiemap.",
+              "read_only": "Nooit iets naar de apparaten sturen; alleen uitlezen."
             }
           }
         }

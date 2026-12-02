@@ -843,3 +843,27 @@ def test_manual_power_set_after_the_start_is_the_setpoint() -> None:
     asyncio.run(dist.entities["manual_power"].async_set_native_value(500))
     assert dist.manual_power == 500 and dist.entities["manual_power"]._attr_native_value == 500
     assert 450 <= first_cycle(dist, 10) <= 500, "the knob set after the start drives the fleet as before"
+
+
+# B4 with B4a: read_only stays the hard outer gate; allowed by allow_control, a write it stops logs ZENDURE READ ONLY and never ZENDURE SEND
+
+
+@pytest.mark.parametrize("connection", [ConnectionType.LOCAL, ConnectionType.ZENSDK, ConnectionType.BLE])
+def test_read_only_stops_an_allowed_write_without_a_send_line(monkeypatch, caplog, connection) -> None:
+    async def scenario() -> tuple:
+        session, ble = CountingSession(), CountingBle()
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
+        d = control_device(True)
+        d.driver = SimpleNamespace(read_only=True, devices={})
+        d.connection, d._ble_client = connection, ble
+        d.properties_write({"minSoc": 150})
+        await drain(d)
+        return d.mqtt.published, session.posts, ble.written
+
+    caplog.set_level(logging.INFO)
+    assert asyncio.run(scenario()) == ([], [], [])
+    lines = [r.getMessage() for r in caplog.records if "ZENDURE" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].startswith("ZENDURE READ ONLY"), lines

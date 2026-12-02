@@ -24,10 +24,12 @@
               "mqtt_port": "Port",
               "mqtt_user": "Użytkownik",
               "mqtt_psw": "Hasło",
-              "mqtt_log": "Rejestruj ruch MQTT"
+              "mqtt_log": "Rejestruj ruch MQTT",
+              "read_only": "Tylko odczyt"
             },
             "data_description": {
-              "mqtt_log": "Zapisuj każdą wiadomość MQTT do zendure_ha_mqtt.jsonl w katalogu konfiguracji."
+              "mqtt_log": "Zapisuj każdą wiadomość MQTT do zendure_ha_mqtt.jsonl w katalogu konfiguracji.",
+              "read_only": "Nigdy nic nie wysyłaj do urządzeń; wychodzą tylko odczyty."
             }
           }
         }
@@ -55,10 +57,12 @@
               "mqtt_port": "Port",
               "mqtt_user": "Użytkownik",
               "mqtt_psw": "Hasło",
-              "mqtt_log": "Rejestruj ruch MQTT"
+              "mqtt_log": "Rejestruj ruch MQTT",
+              "read_only": "Tylko odczyt"
             },
             "data_description": {
-              "mqtt_log": "Zapisuj każdą wiadomość MQTT do zendure_ha_mqtt.jsonl w katalogu konfiguracji."
+              "mqtt_log": "Zapisuj każdą wiadomość MQTT do zendure_ha_mqtt.jsonl w katalogu konfiguracji.",
+              "read_only": "Nigdy nic nie wysyłaj do urządzeń; wychodzą tylko odczyty."
             }
           }
         }

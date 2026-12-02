@@ -27,7 +27,7 @@ from ..select import HaSelect
 from ..sensor import HaSensor
 from ..switch import HaSwitch
 from .battery import ZendureBattery
-from .device import Command, ConnectionType, ZendureDevice, centi_convert, temp_convert
+from .device import Command, ConnectionType, ZendureDevice, centi_convert, temp_convert, transmit
 
 if TYPE_CHECKING:
     from .driver import ZendureDriver
@@ -216,16 +216,21 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         """Send a JSON command to the device via MQTT."""
         if not self.mqtt or not self.device_key:
             return
-        # only a read passes in read mode; every other topic (properties/write, function/invoke) writes
-        if topic not in READ_TOPICS and not self.write_allowed(f"mqtt {topic}"):
+        # only a read passes with allow_control off; every other topic (properties/write, function/invoke) writes
+        if (write := topic not in READ_TOPICS) and not self.control_allowed():
+            self.log_blocked(f"mqtt {topic}")
             return
+        path = f"mqtt {topic}"
         self._msg_id += 1
         command["messageId"] = self._msg_id
         command["timestamp"] = int(time.time())
         command["deviceId"] = self.device_key
         topic = f"iot/{self.prodkey}/{self.device_key}/{topic}"
         payload = json.dumps(command, default=lambda o: o.__dict__)
-        self.mqtt.publish(topic, payload)
+        if transmit(self.driver, topic, self.name):  # read_only, the hard gate of the entry
+            if write:
+                self.log_send(path)
+            self.mqtt.publish(topic, payload)
 
     def mqtt_power(self, watts: int) -> None:
         """Broker command for a setpoint: the limits zenSDK writes, as a property write."""
@@ -474,7 +479,8 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             session = async_get_clientsession(self.hass)
 
             # do the command; the local API rejects a body without the serial and a message id
-            if payload:  # only queue_write queues one, and only an allowed one
+            # read_only is the hard gate here; allow_control was decided when queue_write queued it, and only an allowed write is queued
+            if payload and transmit(self.driver, "POST /properties/write", self.name):
                 self.log_send("zensdk properties/write")
                 self._msg_id += 1
                 body = json.dumps({**payload, "sn": self.sn, "id": self._msg_id})
@@ -506,18 +512,20 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
                 self.log_blocked("zensdk rpc Mqtt.SetConfig")
             return
         self._own_broker_set = True
-        self.log_send("zensdk rpc Mqtt.SetConfig")
         body = json.dumps({"id": 1, "src": "em", "method": "Mqtt.SetConfig", "sn": self.sn, "params": {"config": {"server": self.driver.broker_host}}})
-        try:
-            async with session.post(f"http://{self.ip}/rpc", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
-                _LOGGER.info("Zendure %s: moved to the own broker %s (HTTP %s)", self.device_id, self.driver.broker_host, response.status)
-        except Exception as err:
-            _LOGGER.warning("Zendure %s: move to the own broker failed: %s", self.device_id, err)
+        if transmit(self.driver, "POST /rpc Mqtt.SetConfig", self.name):
+            self.log_send("zensdk rpc Mqtt.SetConfig")
+            try:
+                async with session.post(f"http://{self.ip}/rpc", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
+                    _LOGGER.info("Zendure %s: moved to the own broker %s (HTTP %s)", self.device_id, self.driver.broker_host, response.status)
+            except Exception as err:
+                _LOGGER.warning("Zendure %s: move to the own broker failed: %s", self.device_id, err)
 
     async def cmd_ble(self, payload: Any) -> None:
         if not await self._ble_connect():
             return
-        if payload:  # only queue_write queues one, and only an allowed one
+        # only queue_write queues one, and only an allowed one; read_only is checked here too, so ZENDURE SEND is never logged for a write it stops
+        if payload and transmit(self.driver, "BLE write", self.name):
             self.log_send("ble write")
             await self._ble_command(payload, "write")
 
