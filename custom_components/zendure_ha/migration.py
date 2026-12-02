@@ -69,7 +69,7 @@ DEVICE_KEYS: dict[str, str | None] = {
 DEVICE_KEYS |= {snakecase(vendor): name for vendor, (_, name, _) in ZendureSolarFlow.SENSORS.items() if snakecase(vendor) not in DEVICE_KEYS}
 BATTERY_KEYS: dict[str, str | None] = {"soc_level": "soc", "pack_state": "pack_state", "state": "state", "power": "power", "max_temp": "max_temp", "total_vol": "total_vol", "batcur": "batcur", "max_vol": "max_vol", "min_vol": "min_vol", "delta_voltage": None}
 MANAGER_KEYS: dict[str, str | None] = {"operation": "mode", "manual_power": "manual_power", "available_kwh": "available_kwh", "total_kwh": "capacity_kwh", "global_soc": "soc", "power": None, "operation_state": None}
-RESTORED = {"soc_min", "soc_max", "mode", "manual_power"}  # knobs whose last state moves into the Store, next to every kWh counter
+RESTORED = {"soc_min", "soc_max", "mode"}  # knobs whose last state moves into the Store, next to every kWh counter; manual_power starts at 0 after a restart, so its old state is not carried
 
 
 class Migration:
