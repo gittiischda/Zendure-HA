@@ -411,6 +411,9 @@
       "rte": {
         "name": "Rondgangsrendement"
       },
+      "last_received": {
+        "name": "Laatste bericht ontvangen"
+      },
       "ac_firmware_version": {
         "name": "AC-firmware"
       },

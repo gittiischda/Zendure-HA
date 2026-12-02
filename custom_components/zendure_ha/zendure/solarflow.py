@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import paho.mqtt.client as mqtt
@@ -13,6 +14,7 @@ from aiohttp import ClientTimeout
 from homeassistant.components import persistent_notification
 from homeassistant.components.number import NumberMode
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from ..binary_sensor import HaBinarySensor
@@ -36,6 +38,7 @@ _LOGGER = logging.getLogger(__name__)
 HTTP_HEADER = {"content-type": "application/json; charset=UTF-8"}
 HTTP_TIMEOUT = ClientTimeout(total=1)
 OFFLINE_TIMEOUT = 2400.0  # some devices report in bursts with more than a minute of silence in between
+LAST_RECEIVED_S = 30.0  # the last_received state is written at most this often: one recorder row per report would be too many
 STREAM_TIMEOUT = 60.0  # zenSDK is polled every 2 s and BLE pushes continuously: this long without a report is a lost device, not a burst
 
 # the smartMode a fleet mode wants with the off-grid socket on, per sign of the setpoint (charging, 0 W, delivering): 1 feeds the socket from the battery, 0 runs it through the grid side, None writes nothing
@@ -80,6 +83,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         self.charge_max_power: int = abs(pwr_min)
         self.entities["charge_max_power"].update_value(self.charge_max_power)
         self._msg_update = 0.0
+        self._received_written = 0.0  # when last_received was last written (throttle)
         self._own_broker_set = False  # a zenSDK 3 device reachable over HTTP is moved to the own broker once per run
         self.mqtt: mqtt.Client | None = None
         self.batteries: dict[str, ZendureBattery] = {}
@@ -144,7 +148,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         "rssi": (HaSensor, "rssi", {"uom": "dBm", "device_class": "signal_strength", "state_class": "measurement", "disabled": True}),
         "softVersion": (HaSensor, "soft_version", {"disabled": True}),
         "soh": (HaSensor, "soh", {"uom": "%", "state_class": "measurement", "convert": lambda v: v / 10.0}),
-        "solarInputPower": (HaSensor, "solar", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel", "aggr": True}),
+        "solarInputPower": (HaSensor, "solar", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel", "aggr": True, "fresh": True}),
         "solarPower1": (HaSensor, "solar_power1", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel"}),
         "solarPower2": (HaSensor, "solar_power2", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel"}),
         "solarPower3": (HaSensor, "solar_power3", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel"}),
@@ -168,10 +172,10 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         HaNumber(self, "charge_max_power", uom="W", minimum=0, maximum=800, mode=NumberMode.SLIDER, restore=True)
         HaNumber(self, "individual", uom="W", minimum=-10000, maximum=10000, on_changed=lambda _entity, _value: None)  # the setpoint of the individual mode, the integration's own: nothing goes to the device; power() holds it to the rated power
 
-        HaSensor(self, "home_input", "gridInputPower", uom="W", device_class="power", state_class="measurement", aggr=True)
-        HaSensor(self, "home_output", "outputHomePower", uom="W", device_class="power", state_class="measurement", aggr=True)
-        HaSensor(self, "battery_input", "outputPackPower", uom="W", device_class="power", state_class="measurement", aggr=True, aggr_if=lambda: not self.heat_state)  # the pack heater's draw is not charged energy
-        HaSensor(self, "battery_output", "packInputPower", uom="W", device_class="power", state_class="measurement", aggr=True)
+        HaSensor(self, "home_input", "gridInputPower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True)
+        HaSensor(self, "home_output", "outputHomePower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True)
+        HaSensor(self, "battery_input", "outputPackPower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True, aggr_if=lambda: not self.heat_state)  # the pack heater's draw is not charged energy
+        HaSensor(self, "battery_output", "packInputPower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True)
         HaSensor(self, "temp", "hyperTmp", uom="°C", device_class="temperature", state_class="measurement", convert=temp_convert)
         HaSensor(self, "power_max", "inverseMaxPower", uom="W", device_class="power", state_class="measurement")
         self.setpoint = HaSensor(self, "power_setpoint", uom="W", device_class="power", state_class="measurement")
@@ -184,6 +188,8 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
 
         self.kwhsensor = HaSensor(self, "kwh", uom="kWh", device_class="energy", restore=True)  # over weak wifi the packs report late
         HaSensor(self, "rte", uom="%", state_class="measurement", precision=1)
+        # the arrival of the last report that carried data, for watchdogs: a constant value does not show in last_changed
+        HaSensor(self, "last_received", device_class="timestamp", category=EntityCategory.DIAGNOSTIC)
 
     def mqtt_publish(self, topic: str, command: dict) -> None:
         """Send a JSON command to the device via MQTT."""
@@ -278,6 +284,9 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         # update last update; only a report that carries data is a sign of life
         if payload.get("properties") or payload.get("packData"):
             self._msg_update = now
+            if not 0 <= now - self._received_written < LAST_RECEIVED_S:  # also after a clock jump backwards
+                self._received_written = now
+                self.entities["last_received"].update_value(datetime.fromtimestamp(now, UTC))
 
         # an ACE reports its Hub in bindSn: out of the fleet, and it attaches as the Hub's charge path
         if (bind := payload.get("bindSn", "-1")) != "-1":

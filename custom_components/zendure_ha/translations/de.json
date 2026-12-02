@@ -411,6 +411,9 @@
       "rte": {
         "name": "Round-Trip-Wirkungsgrad"
       },
+      "last_received": {
+        "name": "Letzte Nachricht empfangen"
+      },
       "ac_firmware_version": {
         "name": "AC-Firmware"
       },
