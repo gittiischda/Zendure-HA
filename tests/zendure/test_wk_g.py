@@ -1,4 +1,4 @@
-"""Local wk patch G on v2: soc_status kept from 1.x."""
+"""Local wk patch G on v2: soc_status and ac_mode kept from 1.x."""
 
 import asyncio
 import json
@@ -50,7 +50,22 @@ def test_soc_status_is_a_plain_sensor_from_the_report() -> None:
     asyncio.run(scenario())
 
 
+def test_ac_mode_is_a_select_with_the_1x_options_and_writes_once() -> None:
+    async def scenario() -> None:
+        d = make_device()
+        d.connection = ConnectionType.LOCAL
+        d.update_properties({"properties": {"acMode": 2}}, time.time())
+        e = d.entities["acMode"]
+        assert isinstance(e, HaSelect) and e._attr_current_option == "output" and e._attr_options == ["input", "output"]
+        d.mqtt.published.clear()
+        await e.async_select_option("input")
+        writes = [p for t, p in d.mqtt.published if t.endswith("properties/write")]
+        assert len(writes) == 1 and writes[0]["properties"] == {"acMode": 1}
+
+    asyncio.run(scenario())
+
+
 def test_the_migration_keeps_the_three_entities() -> None:
-    for key in ("soc_status",):
+    for key in ("soc_status", "ac_mode"):
         assert migration_module.DEVICE_KEYS[key] == key
     assert migration_module.DEVICE_KEYS["next_calibration"] is None  # no successor in the integration: see the HA template sensor proposal

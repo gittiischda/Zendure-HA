@@ -34,7 +34,7 @@ DEVICE_KEYS: dict[str, str | None] = {
     "soc_limit": "soc_limit",
     "pass": "bypass",
     "fuse_group": None,
-    "ac_mode": None,
+    "ac_mode": "ac_mode",  # local: kept (AC direction)
     "electric_level": "soc",
     "grid_input_power": "home_input",
     "solar_input_power": "solar",

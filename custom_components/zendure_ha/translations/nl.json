@@ -231,6 +231,13 @@
           "allow": "Toegestaan",
           "forbidden": "Verboden"
         }
+      },
+      "ac_mode": {
+        "name": "AC-modus",
+        "state": {
+          "input": "Invoer",
+          "output": "Uitvoer"
+        }
       }
     },
     "number": {

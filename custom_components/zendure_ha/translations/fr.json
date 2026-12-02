@@ -231,6 +231,13 @@
           "allow": "Autorisée",
           "forbidden": "Interdite"
         }
+      },
+      "ac_mode": {
+        "name": "Mode AC",
+        "state": {
+          "input": "Entrée",
+          "output": "Sortie"
+        }
       }
     },
     "number": {

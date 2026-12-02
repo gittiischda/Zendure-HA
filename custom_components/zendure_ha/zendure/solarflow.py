@@ -107,6 +107,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     SENSORS: dict[str, tuple[type[HaEntity], str, dict[str, Any]]] = {
         "acFirmwareVersion": (HaSensor, "ac_firmware_version", {"disabled": True}),
         "acHardwareVersion": (HaSensor, "ac_hardware_version", {"disabled": True}),
+        "acMode": (HaSelect, "ac_mode", {"options": {1: "input", 2: "output"}}),  # local: kept from 1.x for the maintenance scripts (AC direction)
         "acOutputPower": (HaSensor, "ac_output_power", {"uom": "W", "device_class": "power", "state_class": "measurement"}),
         "autoHeat": (HaSelect, "auto_heat", {"options": {0: "off", 1: "on"}}),
         "autoRecover": (HaSwitch, "auto_recover", {"disabled": True}),

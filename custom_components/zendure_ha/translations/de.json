@@ -231,6 +231,13 @@
           "allow": "Erlaubt",
           "forbidden": "Verboten"
         }
+      },
+      "ac_mode": {
+        "name": "AC-Modus",
+        "state": {
+          "input": "Eingang",
+          "output": "Ausgang"
+        }
       }
     },
     "number": {

@@ -231,6 +231,13 @@
           "allow": "Dozwolone",
           "forbidden": "Zabronione"
         }
+      },
+      "ac_mode": {
+        "name": "Tryb AC",
+        "state": {
+          "input": "Wejście",
+          "output": "Wyjście"
+        }
       }
     },
     "number": {
