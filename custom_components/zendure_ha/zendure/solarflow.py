@@ -39,7 +39,6 @@ HTTP_HEADER = {"content-type": "application/json; charset=UTF-8"}
 HTTP_TIMEOUT = ClientTimeout(total=1)
 OFFLINE_TIMEOUT = 2400.0  # some devices report in bursts with more than a minute of silence in between
 LAST_RECEIVED_S = 30.0  # the last_received state is written at most this often: one recorder row per report would be too many
-ZENSDK_FAIL_POLLS = 3  # failed zenSDK polls in a row before the device counts as offline: one lost answer over weak wifi is no lost device
 STREAM_TIMEOUT = 60.0  # zenSDK is polled every 2 s and BLE pushes continuously: this long without a report is a lost device, not a burst
 
 # the smartMode a fleet mode wants with the off-grid socket on, per sign of the setpoint (charging, 0 W, delivering): 1 feeds the socket from the battery, 0 runs it through the grid side, None writes nothing
@@ -99,7 +98,6 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         self.entities["charge_max_power"].update_value(self.charge_max_power)
         self._msg_update = 0.0
         self._received_written = 0.0  # when last_received was last written (throttle)
-        self._zensdk_failed = 0  # failed zenSDK polls in a row
         self._own_broker_set = False  # a zenSDK 3 device reachable over HTTP is moved to the own broker once per run
         self.mqtt: mqtt.Client | None = None
         self.batteries: dict[str, ZendureBattery] = {}
@@ -438,17 +436,13 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             self.update_properties(payload, now := time.time())
             if self._msg_update == now:
                 self.connection = ConnectionType.ZENSDK
-                self._zensdk_failed = 0
             await self._to_own_broker(session)
 
         except Exception:
-            # no answer while on zenSDK: after ZENSDK_FAIL_POLLS in a row offline, so the next round recovers it over HTTP, BLE or the broker
+            # no answer while on zenSDK: offline, so the next round recovers it over HTTP, BLE or the broker
             if self.connection == ConnectionType.ZENSDK:
-                self._zensdk_failed += 1
-                _LOGGER.warning("ZENSDK failed for %s (%s in a row)", self.device_id, self._zensdk_failed)
-                if self._zensdk_failed >= ZENSDK_FAIL_POLLS:
-                    self._zensdk_failed = 0
-                    self.connection = ConnectionType.OFFLINE
+                _LOGGER.warning("ZENSDK failed for %s", self.device_id)
+                self.connection = ConnectionType.OFFLINE
 
     async def _to_own_broker(self, session: Any) -> None:
         # the integration runs the broker and this zenSDK 3 device is reachable over HTTP but not on it: point it here. Mqtt.SetConfig reboots the device, so once per run

@@ -1,4 +1,4 @@
-"""Local wk patches on v2: report freshness, last_received, HTTP 200 only, offline after three failed zenSDK polls, manual_power not restored."""
+"""Local wk patch B1 on v2: report freshness, last_received, HTTP 200 only."""
 
 import asyncio
 import json
@@ -9,13 +9,12 @@ from types import SimpleNamespace
 from conftest import fake_hass
 import custom_components.zendure_ha.zendure.solarflow as zendure_module
 from custom_components.zendure_ha.binary_sensor import HaBinarySensor
-from custom_components.zendure_ha.distribution import Distribution
 from custom_components.zendure_ha.number import HaNumber
 from custom_components.zendure_ha.select import HaSelect
 from custom_components.zendure_ha.sensor import HaSensor
 from custom_components.zendure_ha.switch import HaSwitch
 from custom_components.zendure_ha.zendure.device import ConnectionType
-from custom_components.zendure_ha.zendure.solarflow import LAST_RECEIVED_S, ZENSDK_FAIL_POLLS, ZendureSolarFlow
+from custom_components.zendure_ha.zendure.solarflow import LAST_RECEIVED_S, ZendureSolarFlow
 
 for cls in (HaSensor, HaNumber, HaBinarySensor, HaSelect, HaSwitch):
     cls.add = staticmethod(lambda *a, **k: None)  # no HA platform in tests
@@ -140,49 +139,46 @@ def test_only_http_200_is_a_report(monkeypatch) -> None:
     asyncio.run(scenario())
 
 
-def test_zensdk_goes_offline_only_after_three_failed_polls_in_a_row(monkeypatch) -> None:
+def test_a_rewritten_report_does_not_count_energy_twice(monkeypatch) -> None:
+    # the kWh integrator runs once per report; the extra state write of a fresh sensor must not add a second integration
+    import custom_components.zendure_ha.sensor as sensor_module
+
+    async def scenario() -> list[float]:
+        clock = [1000.0]
+
+        def tick() -> float:
+            # every reading of the clock moves it on: a second integration of the same report would show in the total
+            clock[0] += 1.0
+            return clock[0]
+
+        monkeypatch.setattr(sensor_module.time, "monotonic", tick)
+        totals = []
+        for fresh in (True, False):
+            clock[0] = 1000.0
+            d = make_device()
+            home = d.entities["outputHomePower"]
+            home._fresh = fresh
+            count_writes(home)
+            for watts in (300, 300, 300, 500, 500):
+                d.update_properties({"properties": {"outputHomePower": watts}}, time.time())
+                clock[0] += 10.0
+            totals.append(home._aggr._attr_native_value)
+        return totals
+
+    with_patch, without = asyncio.run(scenario())
+    assert with_patch == without and with_patch > 0
+
+
+def test_an_error_page_on_recovery_still_tries_ble(monkeypatch) -> None:
     async def scenario() -> None:
-        session = Session({"properties": {"electricLevel": 55}})
+        session = Session({"properties": {"electricLevel": 55}}, status=404)
         monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
         d = make_device()
-        d.ip = "1.2.3.4"
-        d.connection = ConnectionType.ZENSDK
-        assert ZENSDK_FAIL_POLLS == 3
-        session.fail = True
-        for _ in range(ZENSDK_FAIL_POLLS - 1):
-            await d.cmd_zensdk(None)
-            assert d.connection == ConnectionType.ZENSDK
-        # a poll with data in between starts the count again
-        session.fail = False
-        await d.cmd_zensdk(None)
-        session.fail = True
-        for _ in range(ZENSDK_FAIL_POLLS - 1):
-            await d.cmd_zensdk(None)
-            assert d.connection == ConnectionType.ZENSDK
-        await d.cmd_zensdk(None)
-        assert d.connection == ConnectionType.OFFLINE
-        # an error page counts as a failed poll as well
-        session.fail, session.status = False, 503
-        d.connection = ConnectionType.ZENSDK
-        for _ in range(ZENSDK_FAIL_POLLS - 1):
-            await d.cmd_zensdk(None)
-        assert d.connection == ConnectionType.ZENSDK
-        await d.cmd_zensdk(None)
-        assert d.connection == ConnectionType.OFFLINE
-
-    asyncio.run(scenario())
-
-
-def test_manual_power_starts_at_zero_after_a_restart() -> None:
-    async def scenario() -> None:
-        hass = fake_hass()
-        dist = Distribution(hass, "entry")
-        manual, mode = dist.entities["manual_power"], dist.entities["mode"]
-        assert manual._attr_native_value == 0 and dist.manual_power == 0
-        # a store written before the restart with a manual setpoint (e.g. a wake kick) and a mode
-        store = {manual.internal_integration_suggested_object_id: 800}
-        dist.device_load(store)
-        assert manual._attr_native_value == 0 and dist.manual_power == 0
-        assert manual not in dist._restore and mode in dist._restore
+        d.ip, d.ble_name, d.connection = "1.2.3.4", "Zen_test", ConnectionType.OFFLINE
+        await d.cmd_recover()
+        assert d.connection == ConnectionType.BLE and d._msg_update == 0.0
 
     asyncio.run(scenario())

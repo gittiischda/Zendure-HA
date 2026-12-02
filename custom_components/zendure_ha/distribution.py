@@ -125,8 +125,7 @@ class Distribution(EntityDevice):
 
     def entity_create(self) -> None:
         HaSelect(self, "mode", DistributionModi, on_changed=self.update_mode, restore=True)
-        # not restored (boot guard, owner decision 16.11.2026): a stored temporary setpoint, such as a wake kick, must not become an order again after a restart; it starts at 0
-        HaNumber(self, "manual_power", uom="W", minimum=-10000, maximum=10000).update_value(0)
+        HaNumber(self, "manual_power", uom="W", minimum=-10000, maximum=10000, restore=True)
         HaNumber(self, "setpoint_correction", uom="W", minimum=-1000, maximum=1000, restore=True)
         HaSwitch(self, "allow_export", restore=True, default=True)
 
