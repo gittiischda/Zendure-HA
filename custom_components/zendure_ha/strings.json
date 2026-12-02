@@ -411,6 +411,9 @@
       "rte": {
         "name": "Round-trip efficiency"
       },
+      "last_received": {
+        "name": "Last message received"
+      },
       "ac_firmware_version": {
         "name": "AC firmware"
       },

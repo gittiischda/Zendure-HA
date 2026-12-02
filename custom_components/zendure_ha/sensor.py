@@ -28,8 +28,9 @@ class HaSensor(SensorEntity, HaEntity):
 
     add: AddEntitiesCallback
 
-    def __init__(self, device: EntityDevice, key: str, vendor_id: str | None = None, *, uom: str | None = None, device_class: str | None = None, state_class: str | None = None, precision: int | None = None, icon: str | None = None, aggr: bool = False, aggr_if: Callable[[], bool] | None = None, convert: Callable[[Any], Any] | None = None, disabled: bool = False, restore: bool = False, category: EntityCategory | None = None) -> None:
+    def __init__(self, device: EntityDevice, key: str, vendor_id: str | None = None, *, uom: str | None = None, device_class: str | None = None, state_class: str | None = None, precision: int | None = None, icon: str | None = None, aggr: bool = False, aggr_if: Callable[[], bool] | None = None, convert: Callable[[Any], Any] | None = None, disabled: bool = False, restore: bool = False, category: EntityCategory | None = None, fresh: bool = False) -> None:
         super().__init__(device, key, vendor_id, disabled)
+        self._fresh = fresh  # a raw power report: an unchanged value is still a new measurement, so the state is written again (last_reported stays fresh)
         self._attr_suggested_display_precision = precision
         self._convert = convert
         self._aggr: HaSensor | None = None
@@ -47,6 +48,13 @@ class HaSensor(SensorEntity, HaEntity):
     @property
     def state(self) -> Any:
         return self._attr_native_value
+
+    def update_value(self, value: Any, restore: bool = False) -> bool:
+        changed = super().update_value(value, restore)
+        # a repeated value of a fresh sensor is written again but is no change: callers that act on a change (energy, distribution) do not run
+        if not changed and self._fresh and not restore and self._attr_native_value is not None and self.hass and self.hass.loop.is_running():
+            self.schedule_update_ha_state()
+        return changed
 
     def set_state(self, value: Any, restore: bool = False) -> bool:
         if self._convert is not None:

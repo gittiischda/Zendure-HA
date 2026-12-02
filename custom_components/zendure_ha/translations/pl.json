@@ -411,6 +411,9 @@
       "rte": {
         "name": "Sprawność cyklu"
       },
+      "last_received": {
+        "name": "Ostatnia odebrana wiadomość"
+      },
       "ac_firmware_version": {
         "name": "Firmware AC"
       },

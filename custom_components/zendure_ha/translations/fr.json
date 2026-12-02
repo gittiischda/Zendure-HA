@@ -411,6 +411,9 @@
       "rte": {
         "name": "Rendement aller-retour"
       },
+      "last_received": {
+        "name": "Dernier message reçu"
+      },
       "ac_firmware_version": {
         "name": "Firmware AC"
       },

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import paho.mqtt.client as mqtt
@@ -13,6 +14,7 @@ from aiohttp import ClientTimeout
 from homeassistant.components import persistent_notification
 from homeassistant.components.number import NumberMode
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from ..binary_sensor import HaBinarySensor
@@ -36,10 +38,26 @@ _LOGGER = logging.getLogger(__name__)
 HTTP_HEADER = {"content-type": "application/json; charset=UTF-8"}
 HTTP_TIMEOUT = ClientTimeout(total=1)
 OFFLINE_TIMEOUT = 2400.0  # some devices report in bursts with more than a minute of silence in between
+LAST_RECEIVED_S = 30.0  # the last_received state is written at most this often: one recorder row per report would be too many
+ZENSDK_FAIL_POLLS = 3  # failed zenSDK polls in a row before the device counts as offline: one lost answer over weak wifi is no lost device
 STREAM_TIMEOUT = 60.0  # zenSDK is polled every 2 s and BLE pushes continuously: this long without a report is a lost device, not a burst
 
 # the smartMode a fleet mode wants with the off-grid socket on, per sign of the setpoint (charging, 0 W, delivering): 1 feeds the socket from the battery, 0 runs it through the grid side, None writes nothing
 SMART_MODE: dict[DistributionMode, tuple[int | None, int | None, int | None]] = {DistributionMode.OFF: (None, None, None), DistributionMode.MANUAL: (0, None, 1), DistributionMode.SMART: (1, 1, 1), DistributionMode.SMART_DISCHARGING: (1, 1, 1), DistributionMode.SMART_CHARGING: (0, 0, 0), DistributionMode.STORE_SOLAR: (0, 0, 0), DistributionMode.INDIVIDUAL: (0, None, 1)}
+
+
+HTTP_OK = 200
+
+
+class ReportError(Exception):
+    """The local API answered without a report (an error status)."""
+
+
+async def _report(response: Any) -> dict:
+    # only a 200 is a report: an error page is read as nothing and counts as a failed poll
+    if response.status != HTTP_OK:
+        raise ReportError(response.status)
+    return json.loads(await response.text())
 
 
 def _limits(watts: int) -> dict:
@@ -80,6 +98,8 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         self.charge_max_power: int = abs(pwr_min)
         self.entities["charge_max_power"].update_value(self.charge_max_power)
         self._msg_update = 0.0
+        self._received_written = 0.0  # when last_received was last written (throttle)
+        self._zensdk_failed = 0  # failed zenSDK polls in a row
         self._own_broker_set = False  # a zenSDK 3 device reachable over HTTP is moved to the own broker once per run
         self.mqtt: mqtt.Client | None = None
         self.batteries: dict[str, ZendureBattery] = {}
@@ -144,7 +164,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         "rssi": (HaSensor, "rssi", {"uom": "dBm", "device_class": "signal_strength", "state_class": "measurement", "disabled": True}),
         "softVersion": (HaSensor, "soft_version", {"disabled": True}),
         "soh": (HaSensor, "soh", {"uom": "%", "state_class": "measurement", "convert": lambda v: v / 10.0}),
-        "solarInputPower": (HaSensor, "solar", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel", "aggr": True}),
+        "solarInputPower": (HaSensor, "solar", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel", "aggr": True, "fresh": True}),
         "solarPower1": (HaSensor, "solar_power1", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel"}),
         "solarPower2": (HaSensor, "solar_power2", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel"}),
         "solarPower3": (HaSensor, "solar_power3", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel"}),
@@ -168,10 +188,10 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         HaNumber(self, "charge_max_power", uom="W", minimum=0, maximum=800, mode=NumberMode.SLIDER, restore=True)
         HaNumber(self, "individual", uom="W", minimum=-10000, maximum=10000, on_changed=lambda _entity, _value: None)  # the setpoint of the individual mode, the integration's own: nothing goes to the device; power() holds it to the rated power
 
-        HaSensor(self, "home_input", "gridInputPower", uom="W", device_class="power", state_class="measurement", aggr=True)
-        HaSensor(self, "home_output", "outputHomePower", uom="W", device_class="power", state_class="measurement", aggr=True)
-        HaSensor(self, "battery_input", "outputPackPower", uom="W", device_class="power", state_class="measurement", aggr=True, aggr_if=lambda: not self.heat_state)  # the pack heater's draw is not charged energy
-        HaSensor(self, "battery_output", "packInputPower", uom="W", device_class="power", state_class="measurement", aggr=True)
+        HaSensor(self, "home_input", "gridInputPower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True)
+        HaSensor(self, "home_output", "outputHomePower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True)
+        HaSensor(self, "battery_input", "outputPackPower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True, aggr_if=lambda: not self.heat_state)  # the pack heater's draw is not charged energy
+        HaSensor(self, "battery_output", "packInputPower", uom="W", device_class="power", state_class="measurement", aggr=True, fresh=True)
         HaSensor(self, "temp", "hyperTmp", uom="°C", device_class="temperature", state_class="measurement", convert=temp_convert)
         HaSensor(self, "power_max", "inverseMaxPower", uom="W", device_class="power", state_class="measurement")
         self.setpoint = HaSensor(self, "power_setpoint", uom="W", device_class="power", state_class="measurement")
@@ -184,6 +204,8 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
 
         self.kwhsensor = HaSensor(self, "kwh", uom="kWh", device_class="energy", restore=True)  # over weak wifi the packs report late
         HaSensor(self, "rte", uom="%", state_class="measurement", precision=1)
+        # the arrival of the last report that carried data, for watchdogs: a constant value does not show in last_changed
+        HaSensor(self, "last_received", device_class="timestamp", category=EntityCategory.DIAGNOSTIC)
 
     def mqtt_publish(self, topic: str, command: dict) -> None:
         """Send a JSON command to the device via MQTT."""
@@ -278,6 +300,9 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         # update last update; only a report that carries data is a sign of life
         if payload.get("properties") or payload.get("packData"):
             self._msg_update = now
+            if not 0 <= now - self._received_written < LAST_RECEIVED_S:  # also after a clock jump backwards
+                self._received_written = now
+                self.entities["last_received"].update_value(datetime.fromtimestamp(now, UTC))
 
         # an ACE reports its Hub in bindSn: out of the fleet, and it attaches as the Hub's charge path
         if (bind := payload.get("bindSn", "-1")) != "-1":
@@ -409,17 +434,21 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
 
             # get the properties; an answer with data puts the device on zenSDK, also one that came in over the broker; an empty one leaves it to the timeout
             async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
-                payload = json.loads(await response.text())
+                payload = await _report(response)
             self.update_properties(payload, now := time.time())
             if self._msg_update == now:
                 self.connection = ConnectionType.ZENSDK
+                self._zensdk_failed = 0
             await self._to_own_broker(session)
 
         except Exception:
-            # no answer while on zenSDK: offline, so the next round recovers it over HTTP, BLE or the broker
+            # no answer while on zenSDK: after ZENSDK_FAIL_POLLS in a row offline, so the next round recovers it over HTTP, BLE or the broker
             if self.connection == ConnectionType.ZENSDK:
-                _LOGGER.warning("ZENSDK failed for %s", self.device_id)
-                self.connection = ConnectionType.OFFLINE
+                self._zensdk_failed += 1
+                _LOGGER.warning("ZENSDK failed for %s (%s in a row)", self.device_id, self._zensdk_failed)
+                if self._zensdk_failed >= ZENSDK_FAIL_POLLS:
+                    self._zensdk_failed = 0
+                    self.connection = ConnectionType.OFFLINE
 
     async def _to_own_broker(self, session: Any) -> None:
         # the integration runs the broker and this zenSDK 3 device is reachable over HTTP but not on it: point it here. Mqtt.SetConfig reboots the device, so once per run
@@ -444,7 +473,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             try:
                 session = async_get_clientsession(self.hass)
                 async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
-                    self.update_properties(json.loads(await response.text()), now := time.time())
+                    self.update_properties(await _report(response), now := time.time())  # an error page is no recovery
                 # an empty reply is no recovery
                 if self._msg_update == now:
                     self.connection = ConnectionType.ZENSDK
