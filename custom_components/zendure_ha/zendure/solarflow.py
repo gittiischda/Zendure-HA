@@ -302,6 +302,15 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         self.set_state(DeviceState.SENT)  # the state machine follows our setpoint only: SENT, CONFIRM on the reply, ACTIVE once the power follows
         return self.power_actual
 
+    def control_off(self) -> None:
+        # control switched off: an offline device gets its 0 W (and hemsState 0) queued too, while still allowed, so it goes once the device is back
+        if self.connection == ConnectionType.OFFLINE:
+            self.queue_write(Command.POWER, _limits(0))
+            if self.hems_state:
+                self.hems_state = False
+                self.queue_write(Command.WRITE, {"properties": {"hemsState": 0}})
+        self.power_off()
+
     def power_off(self) -> None:
         # hems overrules the settings while its flag is up: 0 W first, then the flag down on its own write
         if self.connection in [ConnectionType.CLOUD, ConnectionType.LOCAL]:
@@ -431,7 +440,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
                         await self.cmd_recover()
                         # back in: the command that came while offline goes again, over the way the next round picks
                         if self.connection != ConnectionType.OFFLINE and value is not None:
-                            self.device_queue.put_nowait((cmd, value))
+                            self.queue_write(cmd, value)  # decided again: control may have been switched off meanwhile
                         # no way back in while it still counted: it stops counting, with no power, until a report brings it back
                         if self.connection == ConnectionType.OFFLINE and self.state > DeviceState.EXTERNAL:
                             self.power_actual = 0

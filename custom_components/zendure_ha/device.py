@@ -144,6 +144,10 @@ class DistributionDevice(EntityDevice):
     def power_off(self) -> None:
         """Vendor contract: end the control mode; the device returns to its own behavior."""
 
+    def control_off(self) -> None:
+        """allow_control switched off: the last power_off; a vendor may also reach a device that is offline right now."""
+        self.power_off()
+
     def set_state(self, state: DeviceState) -> None:
         if state != self.state:
             if self.on_invalidate and (self.state <= DeviceState.EXTERNAL or state <= DeviceState.EXTERNAL):

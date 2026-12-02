@@ -20,7 +20,7 @@ from custom_components.zendure_ha.number import HaNumber
 from custom_components.zendure_ha.select import HaSelect
 from custom_components.zendure_ha.sensor import HaSensor
 from custom_components.zendure_ha.switch import HaSwitch
-from custom_components.zendure_ha.zendure.device import ConnectionType
+from custom_components.zendure_ha.zendure.device import Command, ConnectionType
 from custom_components.zendure_ha.zendure.solarflow import LAST_RECEIVED_S, ZendureSolarFlow
 
 for cls in (HaSensor, HaNumber, HaBinarySensor, HaSelect, HaSwitch):
@@ -441,7 +441,6 @@ EXCEPTIONS = {  # writes allowed in read mode: each function calls log_send befo
     ("zendure/device.py", "ZendureDevice.provision", "_ble_command"): 1,  # getInfo while it reboots, a read
 }
 ALLOWED = {  # reads, protocol replies and the transports under the gated paths
-    ("zendure/solarflow.py", "ZendureSolarFlow.device_loop", "device_queue.put_nowait"): 1,  # an allowed write queued again after a recovery
     ("zendure/device.py", "ZendureDevice._ble_connect", "_ble_command"): 1,  # BLE read getAll
     ("zendure/device.py", "ZendureDevice._ble_on_notify", "write_gatt_char"): 1,  # BLESPP_OK handshake ack
     ("zendure/device.py", "ZendureDevice._ble_command", "_ble_write"): 1,  # transport: callers are gated or read
@@ -720,3 +719,52 @@ def test_the_reconfigure_form_shows_allow_control_off_unless_stored(stored, show
     device_flow.add_suggested_values_to_schema = lambda schema, suggested: suggested
     device_flow.async_show_form = lambda **kwargs: kwargs
     assert device_flow.reconfigure_form({})["data_schema"]["allow_control"] is shown
+
+
+# B4 finding 4: a write taken off the queue and put back after a recovery is decided again; switching off reaches an offline device
+
+
+class BodySession(CountingSession):
+    def __init__(self) -> None:
+        super().__init__()
+        self.bodies: list[dict] = []
+
+    def post(self, url: str, data=None, headers=None, timeout=None) -> Response:
+        self.bodies.append({k: v for k, v in json.loads(data)["properties"].items()})
+        return super().post(url, data, headers, timeout)
+
+
+@pytest.mark.parametrize("connection", [ConnectionType.ZENSDK, ConnectionType.BLE])
+def test_switching_off_during_a_recovery_sends_the_0_w_and_not_the_old_setpoint(monkeypatch, connection) -> None:
+    from test_coordinator import _coord, _sub
+
+    async def run() -> list[dict]:
+        session, ble = BodySession(), CountingBle()
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
+        coord, entry = _coord(_sub("01Z", "zendure", "SF800_88", product="solarFlow800", sn="SN_TEST", device_id="dev_test", prodkey="pk_test", allow_control=True))
+        coord.sync_devices()
+        device = coord.zendure.devices["SN_TEST"]
+        device.ip, device._ble_client, device.hems_state = "192.0.2.1", ble, True
+
+        async def recover() -> None:
+            # while the device is being recovered, the user switches control off; then it is back
+            coord.hass.config_entries.async_update_subentry(entry, entry.subentries["01Z"], data={**entry.subentries["01Z"].data, "allow_control": False})
+            coord.sync_devices()
+            device.connection, device._msg_update = connection, time.time()
+
+        device.cmd_recover = recover
+        device.connection, device._msg_update = connection, 0.0  # stale: the task marks it offline when it takes the next command
+        device.queue_write(Command.POWER, zendure_module._limits(500))  # the setpoint, made while allowed
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if device.device_queue.empty() and device.allow_control is False and (session.bodies or ble.written):
+                break
+        await asyncio.sleep(0.05)
+        device._ble_client = None  # nothing to disconnect in the test
+        device.unload()
+        return session.bodies if connection == ConnectionType.ZENSDK else [m["properties"] for m in ble.written]
+
+    assert asyncio.run(run()) == [{"acMode": 2, "outputLimit": 0, "inputLimit": 0}, {"hemsState": 0}], "the 0 W and hemsState 0 after the recovery, never the old 500 W"

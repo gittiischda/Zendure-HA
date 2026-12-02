@@ -144,7 +144,7 @@ class Coordinator:
                     self.distribution.devices.append(device)
                     device.on_invalidate = self.distribution.on_invalidate
                 else:
-                    device.power_off()  # still allowed: the last 0 W goes out, then read mode blocks every write
+                    device.control_off()  # still allowed: the last 0 W goes out (also queued for an offline device), then read mode blocks every write
                     device.allow_control = allow
                     self.distribution.devices.remove(device)
                 self.distribution.on_invalidate()
