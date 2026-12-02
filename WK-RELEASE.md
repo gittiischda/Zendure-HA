@@ -21,13 +21,13 @@ Actions are enabled on the fork and the upstream workflows are present.
 - `release.yml` no longer runs on a published release: on `wk/v2` its only trigger is `workflow_dispatch` (lead decision 02.12.2026). GitHub takes the workflow file from the tagged commit, so a release of a `wk/v2` commit starts no release run. There is no automatic release from this fork; publishing is by hand with `scripts/wk_release --publish` after the lead's yes.
 - The fork's workflow permissions stay on **read** as a second guard.
 
-`WK_REMOTE`, `WK_REPO` and `WK_BRANCH` exist only for the tests. The lead never sets them: they move what the safety checks compare against.
+`WK_REMOTE`, `WK_REPO`, `WK_BRANCH` and `WK_REMOTE_URL` exist only for the tests. The lead never sets them: they move what the safety checks compare against.
 
 ## Steps
 
 1. All patches for the version are merged into `wk/v2`, and the tests are green locally.
 2. A reviewed commit on `wk/v2` sets `version` in `custom_components/zendure_ha/manifest.json` to the wk version.
-3. Check out the tip of `wk/v2` and dry run: `scripts/wk_release 2.0.0-wk1`. It checks the version format, that the remote `fork` is the GitHub URL of `gittiischda/Zendure-HA` (https or ssh) and that HEAD is exactly the tip of `fork/wk/v2` (after a fetch), the manifest, `hacs.json`, a clean tree, and that the tag exists neither locally nor on the fork. It builds `dist/zendure_ha.zip` from the committed files only (`git archive`, no `__pycache__`), checks that `manifest.json` in the zip has the version, writes `dist/release-notes.md` with the SHA-256 and prints the three commands.
+3. Check out the tip of `wk/v2` and dry run: `scripts/wk_release 2.0.0-wk1`. It checks the version format, that the remote `fork` fetches from and pushes to the GitHub URL of `gittiischda/Zendure-HA` (https or ssh) and that HEAD is exactly the tip of `fork/wk/v2` (after a fetch), the manifest, `hacs.json`, a clean tree, and that the tag exists neither locally nor on the fork. It builds `dist/zendure_ha.zip` from the committed files only (`git archive`, no `__pycache__`), checks that `manifest.json` in the zip has the version, writes `dist/release-notes.md` with the SHA-256 and prints the three commands.
 4. Publish, **lead only**: `scripts/wk_release 2.0.0-wk1 --publish`. It runs exactly the commands the dry run printed: tag the commit, push the tag to `fork`, create the GitHub release as a pre-release (`--prerelease --latest=false`) with the zip.
 5. Install on the plant only under the lead's install rules; the zip SHA-256 in the release notes is the check against what is installed.
 
