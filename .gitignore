@@ -30,3 +30,6 @@ custom_components/*
 
 # Claude Code local settings and worktrees
 .claude/
+
+# wk release build
+/dist/
