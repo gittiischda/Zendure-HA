@@ -121,6 +121,16 @@ class ZendureDevice:
     def subentry_data(self) -> dict[str, Any]:
         return {"product": self.model, "sn": self.sn, "device_id": self.device_key, "prodkey": self.prodkey, "ip": self.ip or "", "blemac": self.blemac}
 
+    def write_allowed(self, path: str) -> bool:
+        """Read mode: with allow_control off nothing that writes to the device is sent. Logged by name and MQTT address, never by serial or ip."""
+        # an ACE bound to a Hub is steered by the Hub: the Hub's allow_control counts for it; a class without allow_control (a meter) is not gated
+        hub = next((d for d in self.driver.devices.values() if getattr(d, "ace", None) is self), None) if self.driver is not None else None
+        if getattr(self, "allow_control", True) or getattr(hub, "allow_control", False):
+            _LOGGER.info("ZENDURE SEND %s to %s (device_id %s)", path, self.name, self.device_key or "-")
+            return True
+        _LOGGER.warning("ZENDURE BLOCKED %s to %s (device_id %s): allow_control is off", path, self.name, self.device_key or "-")
+        return False
+
     def firmware_report(self, payload: dict) -> None:
         # the module versions the device runs; only zenSDK 3 lists its own ESP32 module
         self.modules = {str(m["module"]): int(m["version"]) for m in payload.get("modules") or [] if isinstance(m, dict) and "module" in m and "version" in m}
@@ -219,6 +229,8 @@ class ZendureDevice:
         try:
             # connect, then the device info and the network with the broker, a step apart
             await self._ble_link(3)
+            if not self.write_allowed("ble provision"):
+                raise HomeAssistantError(f"{self.name}: allow_control is off")
             await asyncio.sleep(PROVISION_STEP_S)
             await self._ble_send({"messageId": 101, "method": "deviceInfo", "slaveSN": "jump", "timeZone": "GMT+08:00"})
             await asyncio.sleep(PROVISION_STEP_S)

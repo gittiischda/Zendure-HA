@@ -103,7 +103,7 @@ def test_full_mqtt_loop() -> None:
         broker, hass, distribution, driver, firmware = await start_stack()
         device = None
         try:
-            device = ZendureHyper(hass, None, None, "Hyper2000_D9", {"prodkey": PRODKEY, "device_id": DEVICE_ID, "sn": "AB3CD9"}, "Hyper2000", 1200, -1200)
+            device = ZendureHyper(hass, None, None, "Hyper2000_D9", {"prodkey": PRODKEY, "device_id": DEVICE_ID, "sn": "AB3CD9", "allow_control": True}, "Hyper2000", 1200, -1200)
             device.driver = driver
             for e in device.entities.values():
                 e.hass = None

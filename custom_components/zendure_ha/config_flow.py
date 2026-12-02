@@ -184,7 +184,7 @@ class DeviceSubentryFlow(ConfigSubentryFlow):
         fields = row.cls.CONFIG if (row := ZendureDriver.product_row(dict(sub.data))) else []
         device = self.running_device()
         pairing = PAIRING if row and hasattr(row.cls, "provision") and (sub.data.get("blemac") or getattr(device, "blemac", "")) else []
-        data_schema, suggested = schema([*fields, *pairing], dict(sub.data))
+        data_schema, suggested = schema([*fields, *pairing], {"allow_control": False, **sub.data})  # a device that never stored it is shown off (read mode)
         return self.async_show_form(step_id="reconfigure", data_schema=self.add_suggested_values_to_schema(data_schema, suggested), errors=errors, description_placeholders={"name": sub.title, "values": shown(device, fields)})
 
     def running_device(self) -> Any:

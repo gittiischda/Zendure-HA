@@ -138,13 +138,14 @@ class Coordinator:
             if sid not in self.entry.subentries:
                 device.driver.remove_device(device)  # HA already cleared its registry device and entities along with the subentry
             # a reconfigured allow_control moves the device in or out of the fleet without a reload; one taken out gets 0 W and HEMS back first
-            elif isinstance(device, DistributionDevice) and (allow := self.entry.subentries[sid].data.get("allow_control", True)) != (device in self.distribution.devices):
-                device.allow_control = allow
+            elif isinstance(device, DistributionDevice) and (allow := self.entry.subentries[sid].data.get("allow_control", False)) != (device in self.distribution.devices):
                 if allow:
+                    device.allow_control = allow
                     self.distribution.devices.append(device)
                     device.on_invalidate = self.distribution.on_invalidate
                 else:
-                    device.power_off()
+                    device.power_off()  # still allowed: the last 0 W goes out, then read mode blocks every write
+                    device.allow_control = allow
                     self.distribution.devices.remove(device)
                 self.distribution.on_invalidate()
 

@@ -39,6 +39,7 @@ HTTP_HEADER = {"content-type": "application/json; charset=UTF-8"}
 HTTP_TIMEOUT = ClientTimeout(total=1)
 OFFLINE_TIMEOUT = 2400.0  # some devices report in bursts with more than a minute of silence in between
 LAST_RECEIVED_S = 30.0  # the last_received state is written at most this often: one recorder row per report would be too many
+READ_TOPICS = ("properties/read",)  # the broker topics that only read: every other one writes and is gated by allow_control
 STREAM_TIMEOUT = 60.0  # zenSDK is polled every 2 s and BLE pushes continuously: this long without a report is a lost device, not a burst
 
 # the smartMode a fleet mode wants with the off-grid socket on, per sign of the setpoint (charging, 0 W, delivering): 1 feeds the socket from the battery, 0 runs it through the grid side, None writes nothing
@@ -90,7 +91,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         ZendureDevice.__init__(self, hass, driver, subentry_id, name, data, model)
         DistributionDevice.__init__(self, hass, data["sn"], [ProfileDischarge(pwr_max), ProfileCharge(pwr_min)], name, subentry_id)
         self.connection = ConnectionType.OFFLINE
-        self.allow_control: bool = data.get("allow_control", True)  # on by default: off, the device only reports and stays out of the fleet
+        self.allow_control: bool = data.get("allow_control", False)  # off by default (read mode): the device only reports, stays out of the fleet and gets no write
         self.entities["output_limit"].update_range(0, abs(pwr_max))
         self.entities["input_limit"].update_range(0, abs(pwr_min))
         self.entities["charge_max_power"].update_range(0, abs(pwr_min))
@@ -208,6 +209,9 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     def mqtt_publish(self, topic: str, command: dict) -> None:
         """Send a JSON command to the device via MQTT."""
         if not self.mqtt or not self.device_key:
+            return
+        # only a read passes in read mode; every other topic (properties/write, function/invoke) writes
+        if topic not in READ_TOPICS and not self.write_allowed(f"mqtt {topic}"):
             return
         self._msg_id += 1
         command["messageId"] = self._msg_id
@@ -423,7 +427,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             session = async_get_clientsession(self.hass)
 
             # do the command; the local API rejects a body without the serial and a message id
-            if payload:
+            if payload and self.write_allowed("zensdk properties/write"):
                 self._msg_id += 1
                 body = json.dumps({**payload, "sn": self.sn, "id": self._msg_id})
                 async with session.post(f"http://{self.ip}/properties/write", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
@@ -448,7 +452,9 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         # the integration runs the broker and this zenSDK 3 device is reachable over HTTP but not on it: point it here. Mqtt.SetConfig reboots the device, so once per run
         if self._own_broker_set or self.mqtt is not None or self.esp_version < 0x3000 or self.driver is None or self.driver.broker.server is None:
             return
-        self._own_broker_set = True
+        self._own_broker_set = True  # also when blocked: one warning per run, not one per poll
+        if not self.write_allowed("zensdk rpc Mqtt.SetConfig"):
+            return
         body = json.dumps({"id": 1, "src": "em", "method": "Mqtt.SetConfig", "sn": self.sn, "params": {"config": {"server": self.driver.broker_host}}})
         try:
             async with session.post(f"http://{self.ip}/rpc", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
@@ -459,7 +465,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     async def cmd_ble(self, payload: Any) -> None:
         if not await self._ble_connect():
             return
-        if payload:
+        if payload and self.write_allowed("ble write"):
             await self._ble_command(payload, "write")
 
     async def cmd_recover(self) -> None:
