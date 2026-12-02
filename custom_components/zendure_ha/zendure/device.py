@@ -121,12 +121,19 @@ class ZendureDevice:
     def subentry_data(self) -> dict[str, Any]:
         return {"product": self.model, "sn": self.sn, "device_id": self.device_key, "prodkey": self.prodkey, "ip": self.ip or "", "blemac": self.blemac}
 
-    def write_allowed(self, path: str) -> bool:
-        """Read mode: with allow_control off nothing that writes to the device is sent. Logged by name and MQTT address, never by serial or ip."""
-        # an ACE bound to a Hub is steered by the Hub: the Hub's allow_control counts for it; a class without allow_control (a meter) is not gated
+    def control_allowed(self) -> bool:
+        # read mode unless allowed; an ACE bound to a Hub is steered by the Hub, so the Hub's allow_control counts for it
         hub = next((d for d in self.driver.devices.values() if getattr(d, "ace", None) is self), None) if self.driver is not None else None
-        if getattr(self, "allow_control", True) or getattr(hub, "allow_control", False):
-            _LOGGER.info("ZENDURE SEND %s to %s (device_id %s)", path, self.name, self.device_key or "-")
+        return bool(getattr(self, "allow_control", False) or getattr(hub, "allow_control", False))
+
+    def log_send(self, path: str) -> None:
+        # right before a write leaves; by name and MQTT address, never by serial or ip
+        _LOGGER.info("ZENDURE SEND %s to %s (device_id %s)", path, self.name, self.device_key or "-")
+
+    def write_allowed(self, path: str) -> bool:
+        """Read mode: with allow_control off nothing that writes to the device is sent."""
+        if self.control_allowed():
+            self.log_send(path)
             return True
         _LOGGER.warning("ZENDURE BLOCKED %s to %s (device_id %s): allow_control is off", path, self.name, self.device_key or "-")
         return False
@@ -228,20 +235,22 @@ class ZendureDevice:
         token = "".join(random.choices(string.ascii_letters + string.digits, k=16))
         try:
             # connect, then the device info and the network with the broker, a step apart
+            # the user's own pairing from the dialog: not gated by allow_control (a new device starts in read mode), each write logged
             await self._ble_link(3)
-            if not self.write_allowed("ble provision"):
-                raise HomeAssistantError(f"{self.name}: allow_control is off")
             await asyncio.sleep(PROVISION_STEP_S)
+            self.log_send("provision deviceInfo")
             await self._ble_send({"messageId": 101, "method": "deviceInfo", "slaveSN": "jump", "timeZone": "GMT+08:00"})
             await asyncio.sleep(PROVISION_STEP_S)
             self._ble_pair()
             # the network message goes past the command log, which only names the device
             _LOGGER.debug("BLE -> %s: network message", self.device_id)
+            self.log_send("provision network")
             if not await self._ble_write({"AM": 3, "homeId": 64847, "iotUrl": self.driver.broker_host, "messageId": 1002, "method": "token", "password": password, "ssid": ssid, "timeZone": "GMT+08:00", "token": token}):
                 raise HomeAssistantError(f"{self.name}: not reachable over Bluetooth")
             await asyncio.sleep(PROVISION_STEP_S)
             # station switches it over; the device may have dropped the link by now
             await self._ble_link(20)
+            self.log_send("provision station")
             await self._ble_send({"messageId": 1003, "method": "station"})
             await asyncio.sleep(PROVISION_SWITCH_S)
             # done once the device has named its id; asked for it while it reboots onto the network

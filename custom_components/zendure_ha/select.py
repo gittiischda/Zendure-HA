@@ -48,13 +48,16 @@ class HaSelect(SelectEntity, HaEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Handle option selected from UI."""
+        old = self._attr_current_option
         self._attr_current_option = option
         key = self._key(option, option)
         self.set_attr(key)  # the key is the semantic value; the option string is only the display label
         if self._on_changed is not None:
             await self._invoke(self._on_changed, self, self._attr_current_option)
         else:
-            await self._invoke(self.device.entity_write, self, key)  # a plain device property: the key goes to the hardware
+            if await self._invoke(self.device.entity_write, self, key) is False:  # a plain device property: the key goes to the hardware
+                self._attr_current_option = old  # blocked in read mode: the old option stays
+                self.set_attr(self._key(old))
         self.async_write_ha_state()
 
     @property

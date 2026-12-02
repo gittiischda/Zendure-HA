@@ -228,11 +228,15 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
     def mqtt_power_off(self) -> None:
         self.mqtt_publish("properties/write", _limits(0))
 
-    def entity_write(self, entity, value):
+    def entity_write(self, entity, value) -> bool:
+        # read mode: False, and the entity keeps its old value
+        if not self.control_allowed():
+            return self.write_allowed(f"entity {entity.vendor_id}")
         self.properties_write({entity.vendor_id: value})
         # HEMS keeps its own copy of the SoC limits: zenSDK 3 fetches them again from the API shortly after the write
         if entity.vendor_id in ("minSoc", "socSet") and self.esp_version >= 0x3000 and hasattr(self.hass.loop, "call_later"):
             self.hass.loop.call_later(2, self.mqtt_publish, "function/invoke", {"function": "fetchHems", "arguments": {}})
+        return True
 
     def properties_write(self, properties: dict) -> None:
         # a property write over the device's own way: the broker, or the zenSDK / BLE queue

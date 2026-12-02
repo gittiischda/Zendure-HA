@@ -111,13 +111,13 @@ class HaEntity(Entity):
         """Convert, compare, assign. Return True if changed. Override per platform."""
         return False
 
-    async def _invoke(self, callback: Callable | None, *args: Any) -> None:
-        """Invoke sync or async callback."""
+    async def _invoke(self, callback: Callable | None, *args: Any) -> Any:
+        """Invoke sync or async callback; its result back (False: the write was blocked)."""
         if callback is not None:
             if inspect.iscoroutinefunction(callback):
-                await callback(*args)
-            else:
-                callback(*args)
+                return await callback(*args)
+            return callback(*args)
+        return None
 
 
 class EntityDevice:

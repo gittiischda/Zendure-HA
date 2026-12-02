@@ -47,10 +47,13 @@ class HaSwitch(SwitchEntity, HaEntity):
         await self._apply(False)
 
     async def _apply(self, on: bool) -> None:
+        old = self._attr_is_on
         self._attr_is_on = on
         self.set_attr(on)  # the device attribute follows, as the select does; the callback then sees the new value in place
         if self._on_changed is not None:
             await self._invoke(self._on_changed, self, on)
         else:
-            await self._invoke(self.device.entity_write, self, int(on))  # a plain device property: 0/1, the way the telemetry reports it
+            if await self._invoke(self.device.entity_write, self, int(on)) is False:  # a plain device property: 0/1, the way the telemetry reports it
+                self._attr_is_on = old  # blocked in read mode: the old state stays
+                self.set_attr(old)
         self.async_write_ha_state()
