@@ -1,6 +1,7 @@
-"""scripts/wk_release: checks and zip layout in a throwaway repository, dry run only (nothing is published)."""
+"""scripts/wk_release in a throwaway repository with a local bare remote and a stub gh (nothing reaches GitHub)."""
 
 import json
+import os
 import shutil
 import subprocess
 import zipfile
@@ -9,14 +10,18 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "wk_release"
+ID = ["-c", "user.name=t", "-c", "user.email=t@t"]
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *ID, *args], cwd=repo, check=True, capture_output=True, text=True).stdout
 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
+    remote = tmp_path / "gittiischda" / "Zendure-HA.git"
+    remote.parent.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     r = tmp_path / "fork"
     comp = r / "custom_components" / "zendure_ha"
     comp.mkdir(parents=True)
@@ -26,16 +31,29 @@ def repo(tmp_path: Path) -> Path:
     (r / ".gitignore").write_text("/dist/\n__pycache__\n")
     (r / "scripts").mkdir()
     shutil.copy(SCRIPT, r / "scripts" / "wk_release")
-    git(r, "init", "-q")
-    git(r, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".")
-    git(r, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    git(r, "init", "-q", "-b", "wk/v2")
+    git(r, "add", ".")
+    git(r, "commit", "-q", "-m", "init")
+    git(r, "remote", "add", "fork", str(remote))
+    git(r, "push", "-q", "fork", "wk/v2")
     (comp / "__pycache__").mkdir()
     (comp / "__pycache__" / "x.pyc").write_text("compiled")  # untracked: must stay out of the zip
+    # stub gh: records its argv instead of talking to GitHub
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "gh").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/gh_argv"\n')
+    (stub / "gh").chmod(0o755)
     return r
 
 
 def run(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", "scripts/wk_release", *args], cwd=repo, capture_output=True, text=True, check=False)
+    env = {**os.environ, "PATH": f"{repo.parent / 'bin'}{os.pathsep}{os.environ['PATH']}", "GIT_AUTHOR_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    return subprocess.run(["bash", "scripts/wk_release", *args], cwd=repo, capture_output=True, text=True, check=False, env=env)
+
+
+def remote_tags(repo: Path) -> str:
+    return git(repo, "ls-remote", "--tags", "fork")
 
 
 def test_dry_run_builds_the_hacs_zip_and_publishes_nothing(repo: Path) -> None:
@@ -43,12 +61,41 @@ def test_dry_run_builds_the_hacs_zip_and_publishes_nothing(repo: Path) -> None:
     assert p.returncode == 0, p.stderr
     assert "dry run, nothing published" in p.stdout and "--prerelease --latest=false" in p.stdout
     with zipfile.ZipFile(repo / "dist" / "zendure_ha.zip") as z:
-        names = z.namelist()
-        assert sorted(names) == ["__init__.py", "manifest.json"]  # integration files at the root, nothing compiled
+        assert sorted(z.namelist()) == ["__init__.py", "manifest.json"]  # integration files at the root, nothing compiled
         assert json.loads(z.read("manifest.json"))["version"] == "2.0.0-wk1"
-    assert git(repo, "tag", "-l") == ""  # no tag in dry run
+    assert git(repo, "tag", "-l") == "" and remote_tags(repo) == ""
+    assert not (repo.parent / "gh_argv").exists()
     notes = (repo / "dist" / "release-notes.md").read_text()
-    assert "SHA-256" in notes and "Pre-release" in notes
+    assert "SHA-256" in notes and "Pre-release" in notes and "wk/v2" in notes
+
+
+def test_publish_tags_pushes_and_releases_as_a_prerelease(repo: Path) -> None:
+    p = run(repo, "2.0.0-wk1", "--publish")
+    assert p.returncode == 0, p.stderr
+    head = git(repo, "rev-parse", "HEAD").strip()
+    assert git(repo, "rev-list", "-n", "1", "2.0.0-wk1").strip() == head
+    assert "refs/tags/2.0.0-wk1" in remote_tags(repo)
+    argv = (repo.parent / "gh_argv").read_text().splitlines()
+    assert argv[:4] == ["release", "create", "2.0.0-wk1", "dist/zendure_ha.zip"]
+    assert "--prerelease" in argv and "--latest=false" in argv and "--verify-tag" in argv  # never latest, never an update offer
+    assert argv[argv.index("-R") + 1] == "gittiischda/Zendure-HA"
+
+
+def test_an_unpushed_commit_is_refused(repo: Path) -> None:
+    (repo / "custom_components" / "zendure_ha" / "__init__.py").write_text("X = 2\n")
+    git(repo, "commit", "-qam", "not reviewed")
+    p = run(repo, "2.0.0-wk1", "--publish")
+    assert p.returncode == 2 and "not the tip of fork/wk/v2" in p.stderr
+    assert remote_tags(repo) == "" and not (repo.parent / "gh_argv").exists()
+
+
+def test_a_remote_of_another_repository_is_refused(repo: Path) -> None:
+    other = repo.parent / "someone" / "Zendure-HA.git"
+    other.parent.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+    git(repo, "remote", "set-url", "fork", str(other))
+    p = run(repo, "2.0.0-wk1", "--publish")
+    assert p.returncode == 2 and "not 'gittiischda/Zendure-HA'" in p.stderr
 
 
 @pytest.mark.parametrize("version", ["2.0.0", "2.0.0-wk", "v2.0.0-wk1", "2.0-wk1", ""])
@@ -73,10 +120,15 @@ def test_existing_tag_is_refused(repo: Path) -> None:
     git(repo, "tag", "2.0.0-wk1")
     p = run(repo, "2.0.0-wk1")
     assert p.returncode == 2 and "exists locally" in p.stderr
+    git(repo, "push", "-q", "fork", "refs/tags/2.0.0-wk1")
+    git(repo, "tag", "-d", "2.0.0-wk1")
+    p = run(repo, "2.0.0-wk1")
+    assert p.returncode == 2 and "exists on fork" in p.stderr
 
 
 def test_hacs_json_without_zip_release_is_refused(repo: Path) -> None:
     (repo / "hacs.json").write_text(json.dumps({"zip_release": False, "filename": "zendure_ha.zip"}))
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "no zip")
+    git(repo, "commit", "-qam", "no zip")
+    git(repo, "push", "-q", "fork", "wk/v2")
     p = run(repo, "2.0.0-wk1")
     assert p.returncode == 2 and "zip_release" in p.stderr

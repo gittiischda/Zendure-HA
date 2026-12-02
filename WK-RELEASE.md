@@ -1,22 +1,35 @@
 # Local wk releases of this fork
 
-This fork carries local patches on top of upstream Zendure-HA. A local version is named `X.Y.Z-wkN`, for example `1.4.6-wk1` (branch `wk/1.4.6`) or `2.0.0-wk1` (branch `v2`). Home Assistant installs it through HACS as a custom repository, so the installed version is visible in HA.
+This fork carries local patches on top of upstream Zendure-HA. A local version is named `X.Y.Z-wkN`, for example `2.0.0-wk1`. The release branch for v2 is **`wk/v2`**: the local patches are merged there, not into `v2` (which follows upstream). Releases are cut only from the tip of `wk/v2` on this fork.
+
+Numbering: semver compares pre-release names as text, so `wk10` sorts before `wk9`. Keep `N` below 10 for a base version; after `wk9` the next local version moves on with the next upstream version.
 
 ## How HACS finds the version
 
 - `hacs.json` has `zip_release: true` and `filename: zendure_ha.zip`. HACS downloads the asset `zendure_ha.zip` of the chosen GitHub release, not the branch.
-- The zip holds the files of `custom_components/zendure_ha` at its root (same layout as upstream's release workflow).
-- HACS shows the release tag. Home Assistant shows `version` from `manifest.json`. Both carry the wk version, so the two agree.
-- Every wk release is a **pre-release** and never marked latest. HACS lists pre-releases only when "Show beta versions" is on for this repository, so an installed `1.4.6-wk1` is never offered `2.0.0-wk1` as an update. The version is chosen by hand when installing (HACS, repository, Redownload, pick the version).
+- The zip holds the files of `custom_components/zendure_ha` at its root (same layout as upstream's release workflow and as the `1.4.6-wk1` asset).
+- HACS shows the release tag. Home Assistant shows `version` from `manifest.json`. For v2 releases both carry the wk version.
+- v2 wk releases are **pre-releases and never marked latest**. HACS lists pre-releases only when "Show beta versions" is on for this repository, so nobody is offered a v2 release as an update. The version is chosen by hand when installing (HACS, repository, Redownload, pick the version).
 
-The upstream `release.yml` workflow is not used: it runs on GitHub (no paid runs for this fork) and is not on the default branch. `scripts/wk_release` does the same steps locally.
+Today's state, for comparison: `1.4.6-wk1` is a full release marked Latest, built from branch `wk/1.4.6`, and its `manifest.json` says `1.4.6`. On the plant it was installed by file copy with checksums, not through HACS. Whether to mark it differently is for the lead.
+
+## GitHub Actions on this fork
+
+Actions are enabled on the fork and the upstream workflows are present. Publishing a release therefore starts runs on GitHub (public repository, no cost):
+
+- the tag push starts the on-push workflows (`hacs_action`, `hassfest`, `test`, `validate`);
+- the published release starts upstream's `release.yml` from the tagged commit. It tries to set the manifest version and upload `zendure_ha.zip` again. With the fork's workflow permissions on **read** (the setting today) its upload fails: a red run, but nothing is overwritten. The asset that counts is the one `scripts/wk_release` uploads.
+
+The workflow permissions must stay on read. Whether `release.yml` is switched off or removed on `wk/v2` instead is for the lead.
 
 ## Steps
 
-1. All patches for the version are merged into the branch, and the tests are green locally.
-2. A commit sets `version` in `custom_components/zendure_ha/manifest.json` to the wk version (reviewed like any other change).
-3. Dry run: `scripts/wk_release 2.0.0-wk1`. It checks the version format, the manifest, `hacs.json`, a clean tree and that the tag does not exist yet. It builds `dist/zendure_ha.zip` from the committed files only (`git archive`, no `__pycache__`), checks that `manifest.json` in the zip has the version, writes `dist/release-notes.md` with the SHA-256 and prints the three commands it would run.
-4. Publish, **lead only**: `scripts/wk_release 2.0.0-wk1 --publish`. It tags the commit, pushes the tag to the remote `fork` and creates the GitHub release as a pre-release with the zip.
+1. All patches for the version are merged into `wk/v2`, and the tests are green locally.
+2. A reviewed commit on `wk/v2` sets `version` in `custom_components/zendure_ha/manifest.json` to the wk version.
+3. Check out the tip of `wk/v2` and dry run: `scripts/wk_release 2.0.0-wk1`. It checks the version format, that the remote `fork` is `gittiischda/Zendure-HA` and that HEAD is exactly the tip of `fork/wk/v2` (after a fetch), the manifest, `hacs.json`, a clean tree, and that the tag exists neither locally nor on the fork. It builds `dist/zendure_ha.zip` from the committed files only (`git archive`, no `__pycache__`), checks that `manifest.json` in the zip has the version, writes `dist/release-notes.md` with the SHA-256 and prints the three commands.
+4. Publish, **lead only**: `scripts/wk_release 2.0.0-wk1 --publish`. It runs exactly the commands the dry run printed: tag the commit, push the tag to `fork`, create the GitHub release as a pre-release (`--prerelease --latest=false`) with the zip.
 5. Install on the plant only under the lead's install rules; the zip SHA-256 in the release notes is the check against what is installed.
 
-Going back: install the earlier wk release (for example `1.4.6-wk1`) through HACS the same way; the release of the newer version stays.
+## Going back
+
+Reinstalling `1.4.6-wk1` through HACS alone is **not** a way back: the v2 migration rewrites `core.config_entries`, `core.entity_registry` and `core.device_registry`, and 1.4.6 cannot load the migrated entry. The way back is the rollback document in the Home Assistant repository (`docs/2026-12-02-zendure-v2-rueckweg.md`): way A restores the full backup taken right before the switch, way B swaps the integration files back and restores those registry files.
