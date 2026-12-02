@@ -27,7 +27,7 @@ from ..select import HaSelect
 from ..sensor import HaSensor
 from ..switch import HaSwitch
 from .battery import ZendureBattery
-from .device import Command, ConnectionType, ZendureDevice, centi_convert, temp_convert
+from .device import Command, ConnectionType, ZendureDevice, centi_convert, temp_convert, transmit
 
 if TYPE_CHECKING:
     from .driver import ZendureDriver
@@ -220,7 +220,8 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         command["deviceId"] = self.device_key
         topic = f"iot/{self.prodkey}/{self.device_key}/{topic}"
         payload = json.dumps(command, default=lambda o: o.__dict__)
-        self.mqtt.publish(topic, payload)
+        if transmit(self.driver, topic, self.name):
+            self.mqtt.publish(topic, payload)
 
     def mqtt_power(self, watts: int) -> None:
         """Broker command for a setpoint: the limits zenSDK writes, as a property write."""
@@ -448,7 +449,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             session = async_get_clientsession(self.hass)
 
             # do the command; the local API rejects a body without the serial and a message id
-            if payload:
+            if payload and transmit(self.driver, "POST /properties/write", self.name):
                 self._msg_id += 1
                 body = json.dumps({**payload, "sn": self.sn, "id": self._msg_id})
                 async with session.post(f"http://{self.ip}/properties/write", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
@@ -475,11 +476,12 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             return
         self._own_broker_set = True
         body = json.dumps({"id": 1, "src": "em", "method": "Mqtt.SetConfig", "sn": self.sn, "params": {"config": {"server": self.driver.broker_host}}})
-        try:
-            async with session.post(f"http://{self.ip}/rpc", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
-                _LOGGER.info("Zendure %s: moved to the own broker %s (HTTP %s)", self.device_id, self.driver.broker_host, response.status)
-        except Exception as err:
-            _LOGGER.warning("Zendure %s: move to the own broker failed: %s", self.device_id, err)
+        if transmit(self.driver, "POST /rpc Mqtt.SetConfig", self.name):
+            try:
+                async with session.post(f"http://{self.ip}/rpc", data=body, headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
+                    _LOGGER.info("Zendure %s: moved to the own broker %s (HTTP %s)", self.device_id, self.driver.broker_host, response.status)
+            except Exception as err:
+                _LOGGER.warning("Zendure %s: move to the own broker failed: %s", self.device_id, err)
 
     async def cmd_ble(self, payload: Any) -> None:
         if not await self._ble_connect():

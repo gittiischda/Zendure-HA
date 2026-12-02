@@ -171,3 +171,39 @@ async def test_bluetooth_stranger_is_probed_once_and_created(hass, monkeypatch) 
     await hass.async_block_till_done()
     assert probes == ["AA:BB:CC:DD:EE:88", "AA:BB:CC:DD:EE:99"]
     await coord.unload()
+
+
+class _Mqtt:
+    def __init__(self) -> None:
+        self.published: list[str] = []
+
+    def publish(self, topic: str, payload: str) -> None:
+        self.published.append(topic)
+
+
+def _command_sent(coord: Coordinator) -> int:
+    # one property write of the Hyper over the broker: how many reached its client
+    from custom_components.zendure_ha.zendure.device import ConnectionType
+
+    device = coord.zendure.devices["EOK1GDA3K22"]
+    device.mqtt, device.connection = _Mqtt(), ConnectionType.LOCAL
+    device.properties_write({"acMode": 1})
+    return len(device.mqtt.published)
+
+
+async def test_read_only_is_off_on_a_new_setup(hass) -> None:  # noqa: ANN001
+    coord, _ = await setup(hass, subentry(SF, "Hyper2000_22"))
+    assert coord.zendure.read_only is False
+    assert _command_sent(coord) == 1, "nothing blocked"
+    await coord.unload()
+
+
+async def test_a_stored_read_only_survives_a_restart(hass) -> None:  # noqa: ANN001
+    coord, entry = await setup(hass, subentry(SF, "Hyper2000_22"), data={"distribution": {"max_kw": 12.0}, "zendure": {"mqtt_host": "10.0.0.5", "mqtt_log": False, "read_only": True}})
+    assert coord.zendure.read_only is True and _command_sent(coord) == 0
+    await coord.unload()
+    # the restart: the same stored entry set up again
+    again = Coordinator(hass, entry)
+    await again.async_setup()
+    assert again.zendure.read_only is True and _command_sent(again) == 0
+    await again.unload()
