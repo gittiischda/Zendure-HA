@@ -30,11 +30,11 @@ DEVICE_KEYS: dict[str, str | None] = {
     "input_limit": "input_limit",
     "min_soc": "soc_min",
     "soc_set": "soc_max",
-    "soc_status": None,
+    "soc_status": "soc_status",  # local: kept (calibration state)
     "soc_limit": "soc_limit",
     "pass": "bypass",
     "fuse_group": None,
-    "ac_mode": None,
+    "ac_mode": "ac_mode",  # local: kept (AC direction)
     "electric_level": "soc",
     "grid_input_power": "home_input",
     "solar_input_power": "solar",
@@ -46,7 +46,7 @@ DEVICE_KEYS: dict[str, str | None] = {
     "hems_state": "hems_state",
     "available_kwh": None,
     "total_kwh": "kwh",
-    "connection_status": None,
+    "connection_status": "connection_status",  # local: kept, the 1.x codes
     "connection": None,
     "ble_adapter": None,
     "remaining_time": None,

@@ -231,6 +231,13 @@
           "allow": "Autorisée",
           "forbidden": "Interdite"
         }
+      },
+      "ac_mode": {
+        "name": "Mode AC",
+        "state": {
+          "input": "Entrée",
+          "output": "Sortie"
+        }
       }
     },
     "number": {
@@ -575,6 +582,12 @@
       },
       "min_vol": {
         "name": "Tension de cellule la plus basse"
+      },
+      "soc_status": {
+        "name": "Statut d’étalonnage"
+      },
+      "connection_status": {
+        "name": "Statut de connexion"
       }
     },
     "button": {
