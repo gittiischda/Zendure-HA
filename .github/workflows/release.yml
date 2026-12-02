@@ -4,9 +4,10 @@
 
 name: Release Workflow
 
+# wk fork: no automatic run on a published release (lead decision 02.12.2026). Releases are built and uploaded
+# by scripts/wk_release after the lead's yes, see WK-RELEASE.md. A manual start finds no release and does nothing useful.
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
 
 jobs:
   release:

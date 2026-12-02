@@ -46,8 +46,11 @@ def repo(tmp_path: Path) -> Path:
     return r
 
 
-def run(repo: Path, *args: str) -> subprocess.CompletedProcess:
+def run(repo: Path, *args: str, remote_url: str | None = "default") -> subprocess.CompletedProcess:
+    allowed = str(repo.parent / "gittiischda" / "Zendure-HA.git") if remote_url == "default" else remote_url
     env = {**os.environ, "PATH": f"{repo.parent / 'bin'}{os.pathsep}{os.environ['PATH']}", "GIT_AUTHOR_NAME": "t",
+           "GIT_ALLOW_PROTOCOL": "file",  # tests never reach GitHub: a github.com fetch fails at once
+           **({"WK_REMOTE_URL": allowed} if allowed else {}),
            "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     return subprocess.run(["bash", "scripts/wk_release", *args], cwd=repo, capture_output=True, text=True, check=False, env=env)
 
@@ -95,7 +98,32 @@ def test_a_remote_of_another_repository_is_refused(repo: Path) -> None:
     subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
     git(repo, "remote", "set-url", "fork", str(other))
     p = run(repo, "2.0.0-wk1", "--publish")
-    assert p.returncode == 2 and "not 'gittiischda/Zendure-HA'" in p.stderr
+    assert p.returncode == 2 and "not the GitHub repository gittiischda/Zendure-HA" in p.stderr
+
+
+def test_a_local_path_ending_like_the_fork_is_refused_without_the_test_override(repo: Path) -> None:
+    # the path ends in gittiischda/Zendure-HA, but it is not GitHub: only the explicit test override accepts it
+    p = run(repo, "2.0.0-wk1", "--publish", remote_url=None)
+    assert p.returncode == 2 and "not the GitHub repository" in p.stderr
+    assert remote_tags(repo) == "" and not (repo.parent / "gh_argv").exists()
+
+
+@pytest.mark.parametrize("url", ["https://github.com/gittiischda/Zendure-HA.git", "git@github.com:gittiischda/Zendure-HA.git",
+                                 "https://github.com/GITTIISCHDA/zendure-ha"])
+def test_the_github_urls_of_the_fork_pass_the_remote_check(repo: Path, url: str) -> None:
+    git(repo, "remote", "set-url", "fork", url)
+    git(repo, "remote", "set-url", "--push", "fork", url)
+    p = run(repo, "2.0.0-wk1", remote_url=None)
+    assert p.returncode == 2 and "cannot fetch wk/v2" in p.stderr  # past the remote check; the fetch is blocked in tests
+    assert "not the GitHub repository" not in p.stderr
+
+
+def test_release_yml_does_not_run_on_a_published_release() -> None:
+    import yaml  # noqa: PLC0415
+
+    wf = yaml.safe_load((SCRIPT.parents[1] / ".github" / "workflows" / "release.yml").read_text())
+    on = wf.get("on", wf.get(True))  # YAML 1.1 reads the bare key on as True
+    assert set(on) == {"workflow_dispatch"}, on
 
 
 @pytest.mark.parametrize("version", ["2.0.0", "2.0.0-wk", "v2.0.0-wk1", "2.0-wk1", ""])

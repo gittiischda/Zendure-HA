@@ -6,7 +6,8 @@
 # Usage: scripts/wk_release VERSION [--publish]
 #   VERSION    X.Y.Z-wkN; custom_components/zendure_ha/manifest.json must already carry it (a reviewed commit)
 #   --publish  tag, push the tag and create the GitHub release as a pre-release with the zip (lead only)
-# Environment: WK_REMOTE (default fork), WK_REPO (default gittiischda/Zendure-HA), WK_BRANCH (default wk/v2)
+# Environment, for the tests only (the lead never sets them): WK_REMOTE (default fork), WK_REPO (default
+# gittiischda/Zendure-HA), WK_BRANCH (default wk/v2), WK_REMOTE_URL (a non-GitHub remote URL to accept)
 set -euo pipefail
 
 VERSION="${1:-}"
@@ -27,9 +28,13 @@ cd "$ROOT"
 
 # only the reviewed state goes out: the remote must be this fork, and HEAD must be the tip of its release branch
 URL="$(git remote get-url "$REMOTE" 2>/dev/null)" || fail "no remote '$REMOTE'"
-URL_REPO="$(printf '%s' "$URL" | sed -E 's#\.git$##; s#/+$##' | awk -F'[/:]' '{print $(NF-1)"/"$NF}')"
-[ "$(printf '%s' "$URL_REPO" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')" ] \
-  || fail "remote '$REMOTE' points to '$URL_REPO', not '$REPO'"
+# only the GitHub URL of REPO, https or ssh; WK_REMOTE_URL lets the tests name their local bare remote instead
+URL_NORM="$(printf '%s' "$URL" | sed -E 's#\.git$##; s#/+$##' | tr 'A-Z' 'a-z')"
+REPO_NORM="$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')"
+case "$URL_NORM" in
+  "https://github.com/$REPO_NORM"|"git@github.com:$REPO_NORM"|"ssh://git@github.com/$REPO_NORM") ;;
+  *) [ -n "${WK_REMOTE_URL:-}" ] && [ "$URL" = "$WK_REMOTE_URL" ] || fail "remote '$REMOTE' points to '$URL', not the GitHub repository $REPO" ;;
+esac
 git fetch -q "$REMOTE" "refs/heads/$BRANCH" || fail "cannot fetch $BRANCH from $REMOTE"
 TIP="$(git rev-parse FETCH_HEAD)"
 COMMIT="$(git rev-parse HEAD)"
