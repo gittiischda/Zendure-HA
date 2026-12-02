@@ -572,6 +572,9 @@
       },
       "min_vol": {
         "name": "Najniższe napięcie ogniwa"
+      },
+      "soc_status": {
+        "name": "Status kalibracji"
       }
     },
     "button": {

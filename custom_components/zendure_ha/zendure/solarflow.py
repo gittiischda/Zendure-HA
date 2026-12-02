@@ -142,6 +142,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
         "restState": (HaBinarySensor, "rest_state", {"disabled": True}),
         "reverseState": (HaBinarySensor, "reverse_state", {}),
         "rssi": (HaSensor, "rssi", {"uom": "dBm", "device_class": "signal_strength", "state_class": "measurement", "disabled": True}),
+        "socStatus": (HaSensor, "soc_status", {}),  # local: kept from 1.x, 1 while the device calibrates
         "softVersion": (HaSensor, "soft_version", {"disabled": True}),
         "soh": (HaSensor, "soh", {"uom": "%", "state_class": "measurement", "convert": lambda v: v / 10.0}),
         "solarInputPower": (HaSensor, "solar", {"uom": "W", "device_class": "power", "state_class": "measurement", "icon": "mdi:solar-panel", "aggr": True}),
