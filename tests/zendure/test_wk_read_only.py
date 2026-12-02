@@ -10,10 +10,12 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import fake_hass
+import custom_components.zendure_ha.config_flow as flow
 import custom_components.zendure_ha.zendure.device as device_module
 import custom_components.zendure_ha.zendure.solarflow as zendure_module
 from custom_components.zendure_ha.binary_sensor import HaBinarySensor
 from custom_components.zendure_ha.config import Config
+from custom_components.zendure_ha.coordinator import Coordinator
 from custom_components.zendure_ha.distribution import Distribution
 from custom_components.zendure_ha.number import HaNumber
 from custom_components.zendure_ha.select import HaSelect
@@ -132,6 +134,63 @@ def test_read_only_is_an_expert_setting_of_the_entry_default_off() -> None:
     settings.payload = {"zendure": {"apptoken": "", "read_only": True}}
     settings.deserialize(driver, ZendureDriver.CONFIG)
     assert driver.read_only is True, "read from the entry data like mqtt_log"
+
+
+class Entry:
+    # the config entry as the coordinator sees it: the stored data, its subentries, the update hooks
+    def __init__(self, data: dict) -> None:
+        self.entry_id = "entry"
+        self.data = data
+        self.subentries: dict = {}
+
+    def add_update_listener(self, fn):
+        return lambda: None
+
+    def async_on_unload(self, fn) -> None:
+        pass
+
+
+def set_up(entry: Entry) -> Coordinator:
+    # what a setup of the entry, also the one after a restart, does with the settings: a new coordinator, the stored data applied
+    hass = fake_hass()
+    hass.config_entries = SimpleNamespace(async_add_subentry=lambda e, sub: e.subentries.__setitem__(sub.subentry_id, sub) or True, async_entries=lambda domain=None: [])
+    coord = Coordinator(hass, entry)
+    coord.apply_settings()
+    return coord
+
+
+def command_sent(driver: ZendureDriver) -> int:
+    # one property write of a device on this driver over the broker: how many reached the client
+    async def scenario() -> int:
+        d = make_device(False)
+        d.driver, d.connection = driver, ConnectionType.LOCAL
+        d.properties_write({"acMode": 1})
+        return len(d.mqtt.published)
+
+    return asyncio.run(scenario())
+
+
+def test_a_new_setup_without_a_value_is_not_read_only(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    # the settings form of a new entry: the defaults, read_only not touched
+    data = flow.settings({"max_kw": 17.0, "apptoken": "", "expert": dict(flow.DEFAULTS["zendure"])}, {})
+    assert "read_only" not in data["zendure"]
+    coord = set_up(Entry(data))
+    assert coord.zendure.read_only is False
+    assert command_sent(coord.zendure) == 1 and warnings(caplog) == [], "nothing blocked"
+
+
+def test_a_stored_read_only_survives_a_restart(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    # switched on in the form, stored in the entry data
+    data = flow.settings({"max_kw": 17.0, "apptoken": "", "expert": {**flow.DEFAULTS["zendure"], "read_only": True}}, {})
+    assert data["zendure"]["read_only"] is True
+    entry = Entry(data)
+    for _ in range(2):  # the setup, then the setup after a restart from the same stored data
+        coord = set_up(entry)
+        assert coord.zendure.read_only is True
+        assert command_sent(coord.zendure) == 0
+    assert warnings(caplog) == ["ZENDURE READ ONLY iot/gDa3tb/simdev/properties/write to SF2400_D9: not sent"] * 2
 
 
 def test_read_only_has_a_translation_everywhere() -> None:
