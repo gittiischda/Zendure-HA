@@ -1,4 +1,4 @@
-"""Local wk patch B1 on v2: report freshness and last_received."""
+"""Local wk patch B1 on v2: report freshness, last_received, HTTP 200 only."""
 
 import asyncio
 import json
@@ -117,6 +117,28 @@ def test_last_received_counts_only_reports_with_data_and_is_throttled() -> None:
     asyncio.run(scenario())
 
 
+def test_only_http_200_is_a_report(monkeypatch) -> None:
+    async def scenario() -> None:
+        session = Session({"properties": {"electricLevel": 55}}, status=500)
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_down(self, read: bool = True) -> bool:
+            return False
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_down)
+        d = make_device()
+        d.ip = "1.2.3.4"
+        d.connection = ConnectionType.LOCAL
+        await d.cmd_zensdk(None)
+        assert d.connection == ConnectionType.LOCAL and d._msg_update == 0.0 and d.entities["electricLevel"].state is None
+        d.connection = ConnectionType.OFFLINE
+        await d.cmd_recover()
+        assert d.connection == ConnectionType.OFFLINE and d._msg_update == 0.0
+        session.status = 200
+        await d.cmd_recover()
+        assert d.connection == ConnectionType.ZENSDK and d._msg_update > 0.0
+
+    asyncio.run(scenario())
+
+
 def test_a_rewritten_report_does_not_count_energy_twice(monkeypatch) -> None:
     # the kWh integrator runs once per report; the extra state write of a fresh sensor must not add a second integration
     import custom_components.zendure_ha.sensor as sensor_module
@@ -145,3 +167,18 @@ def test_a_rewritten_report_does_not_count_energy_twice(monkeypatch) -> None:
 
     with_patch, without = asyncio.run(scenario())
     assert with_patch == without and with_patch > 0
+
+
+def test_an_error_page_on_recovery_still_tries_ble(monkeypatch) -> None:
+    async def scenario() -> None:
+        session = Session({"properties": {"electricLevel": 55}}, status=404)
+        monkeypatch.setattr(zendure_module, "async_get_clientsession", lambda hass: session)
+        async def ble_up(self, read: bool = True) -> bool:
+            return True
+        monkeypatch.setattr(ZendureSolarFlow, "_ble_connect", ble_up)
+        d = make_device()
+        d.ip, d.ble_name, d.connection = "1.2.3.4", "Zen_test", ConnectionType.OFFLINE
+        await d.cmd_recover()
+        assert d.connection == ConnectionType.BLE and d._msg_update == 0.0
+
+    asyncio.run(scenario())

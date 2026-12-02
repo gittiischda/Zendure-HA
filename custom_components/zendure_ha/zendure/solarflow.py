@@ -45,6 +45,20 @@ STREAM_TIMEOUT = 60.0  # zenSDK is polled every 2 s and BLE pushes continuously:
 SMART_MODE: dict[DistributionMode, tuple[int | None, int | None, int | None]] = {DistributionMode.OFF: (None, None, None), DistributionMode.MANUAL: (0, None, 1), DistributionMode.SMART: (1, 1, 1), DistributionMode.SMART_DISCHARGING: (1, 1, 1), DistributionMode.SMART_CHARGING: (0, 0, 0), DistributionMode.STORE_SOLAR: (0, 0, 0), DistributionMode.INDIVIDUAL: (0, None, 1)}
 
 
+HTTP_OK = 200
+
+
+class ReportError(Exception):
+    """The local API answered without a report (an error status)."""
+
+
+async def _report(response: Any) -> dict:
+    # only a 200 is a report: an error page is read as nothing and counts as a failed poll
+    if response.status != HTTP_OK:
+        raise ReportError(response.status)
+    return json.loads(await response.text())
+
+
 def _limits(watts: int) -> dict:
     # the zenSDK/BLE setpoint: the limits written straight to the device; acMode 1 charges, 2 discharges. No smartMode: every write of it is a flash write
     if watts == 0:
@@ -418,7 +432,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
 
             # get the properties; an answer with data puts the device on zenSDK, also one that came in over the broker; an empty one leaves it to the timeout
             async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
-                payload = json.loads(await response.text())
+                payload = await _report(response)
             self.update_properties(payload, now := time.time())
             if self._msg_update == now:
                 self.connection = ConnectionType.ZENSDK
@@ -453,7 +467,7 @@ class ZendureSolarFlow(ZendureDevice, DistributionDevice):
             try:
                 session = async_get_clientsession(self.hass)
                 async with session.get(f"http://{self.ip}/properties/report", headers=HTTP_HEADER, timeout=HTTP_TIMEOUT) as response:
-                    self.update_properties(json.loads(await response.text()), now := time.time())
+                    self.update_properties(await _report(response), now := time.time())  # an error page is no recovery
                 # an empty reply is no recovery
                 if self._msg_update == now:
                     self.connection = ConnectionType.ZENSDK
