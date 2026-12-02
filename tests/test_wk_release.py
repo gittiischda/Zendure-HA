@@ -109,13 +109,34 @@ def test_a_local_path_ending_like_the_fork_is_refused_without_the_test_override(
 
 
 @pytest.mark.parametrize("url", ["https://github.com/gittiischda/Zendure-HA.git", "git@github.com:gittiischda/Zendure-HA.git",
-                                 "https://github.com/GITTIISCHDA/zendure-ha"])
+                                 "ssh://git@github.com/gittiischda/Zendure-HA.git", "https://github.com/GITTIISCHDA/zendure-ha",
+                                 "https://github.com/gittiischda/Zendure-HA.GIT"])
 def test_the_github_urls_of_the_fork_pass_the_remote_check(repo: Path, url: str) -> None:
     git(repo, "remote", "set-url", "fork", url)
     git(repo, "remote", "set-url", "--push", "fork", url)
     p = run(repo, "2.0.0-wk1", remote_url=None)
     assert p.returncode == 2 and "cannot fetch wk/v2" in p.stderr  # past the remote check; the fetch is blocked in tests
     assert "not the GitHub repository" not in p.stderr
+
+
+@pytest.mark.parametrize("url", ["https://evilgithub.com/gittiischda/Zendure-HA.git", "https://github.com.evil.com/gittiischda/Zendure-HA",
+                                 "https://github.com@evil.com/gittiischda/Zendure-HA", "git@evil.com:gittiischda/Zendure-HA.git",
+                                 "https://github.com/someone/gittiischda/Zendure-HA"])
+def test_a_foreign_host_with_the_right_path_is_refused(repo: Path, url: str) -> None:
+    git(repo, "remote", "set-url", "fork", url)
+    p = run(repo, "2.0.0-wk1", remote_url=None)
+    assert p.returncode == 2 and "not the GitHub repository" in p.stderr
+
+
+def test_a_push_url_elsewhere_is_refused(repo: Path) -> None:
+    # fetch URL is the (test-accepted) fork, but the tag would be pushed somewhere else
+    other = repo.parent / "evil" / "Zendure-HA.git"
+    other.parent.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+    git(repo, "remote", "set-url", "--push", "fork", str(other))
+    p = run(repo, "2.0.0-wk1", "--publish")
+    assert p.returncode == 2 and "push URL" in p.stderr
+    assert git(repo, "ls-remote", "--tags", str(other)) == "" and not (repo.parent / "gh_argv").exists()
 
 
 def test_release_yml_does_not_run_on_a_published_release() -> None:

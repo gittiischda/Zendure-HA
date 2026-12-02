@@ -27,14 +27,22 @@ cd "$ROOT"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || fail "working tree has uncommitted changes"
 
 # only the reviewed state goes out: the remote must be this fork, and HEAD must be the tip of its release branch
-URL="$(git remote get-url "$REMOTE" 2>/dev/null)" || fail "no remote '$REMOTE'"
-# only the GitHub URL of REPO, https or ssh; WK_REMOTE_URL lets the tests name their local bare remote instead
-URL_NORM="$(printf '%s' "$URL" | sed -E 's#\.git$##; s#/+$##' | tr 'A-Z' 'a-z')"
+# only the GitHub URL of REPO, https or ssh; WK_REMOTE_URL lets the tests name their local bare remote instead.
+# Both the fetch URL and the push URL are checked: a pushurl or pushInsteadOf must not send the tag elsewhere.
 REPO_NORM="$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')"
-case "$URL_NORM" in
-  "https://github.com/$REPO_NORM"|"git@github.com:$REPO_NORM"|"ssh://git@github.com/$REPO_NORM") ;;
-  *) [ -n "${WK_REMOTE_URL:-}" ] && [ "$URL" = "$WK_REMOTE_URL" ] || fail "remote '$REMOTE' points to '$URL', not the GitHub repository $REPO" ;;
-esac
+pruefe_url() {
+  local url="$1" art="$2" norm
+  norm="$(printf '%s' "$url" | tr 'A-Z' 'a-z' | sed -E 's#\.git$##; s#/+$##')"
+  case "$norm" in
+    "https://github.com/$REPO_NORM"|"git@github.com:$REPO_NORM"|"ssh://git@github.com/$REPO_NORM") ;;
+    *) [ -n "${WK_REMOTE_URL:-}" ] && [ "$url" = "$WK_REMOTE_URL" ] || fail "remote '$REMOTE' $art points to '$url', not the GitHub repository $REPO" ;;
+  esac
+}
+URL="$(git remote get-url "$REMOTE" 2>/dev/null)" || fail "no remote '$REMOTE'"
+pruefe_url "$URL" "fetch URL"
+while IFS= read -r PUSH_URL; do
+  pruefe_url "$PUSH_URL" "push URL"
+done < <(git remote get-url --push --all "$REMOTE")
 git fetch -q "$REMOTE" "refs/heads/$BRANCH" || fail "cannot fetch $BRANCH from $REMOTE"
 TIP="$(git rev-parse FETCH_HEAD)"
 COMMIT="$(git rev-parse HEAD)"
