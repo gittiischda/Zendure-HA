@@ -110,7 +110,8 @@ def test_a_local_path_ending_like_the_fork_is_refused_without_the_test_override(
 
 @pytest.mark.parametrize("url", ["https://github.com/gittiischda/Zendure-HA.git", "git@github.com:gittiischda/Zendure-HA.git",
                                  "ssh://git@github.com/gittiischda/Zendure-HA.git", "https://github.com/GITTIISCHDA/zendure-ha",
-                                 "https://github.com/gittiischda/Zendure-HA.GIT"])
+                                 "https://github.com/gittiischda/Zendure-HA.GIT",
+                                 "https://github.com/gittiischda/Zendure-HA.git/", "https://github.com/gittiischda/Zendure-HA.git//"])
 def test_the_github_urls_of_the_fork_pass_the_remote_check(repo: Path, url: str) -> None:
     git(repo, "remote", "set-url", "fork", url)
     git(repo, "remote", "set-url", "--push", "fork", url)
@@ -134,6 +135,19 @@ def test_a_push_url_elsewhere_is_refused(repo: Path) -> None:
     other.parent.mkdir()
     subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
     git(repo, "remote", "set-url", "--push", "fork", str(other))
+    p = run(repo, "2.0.0-wk1", "--publish")
+    assert p.returncode == 2 and "push URL" in p.stderr
+    assert git(repo, "ls-remote", "--tags", str(other)) == "" and not (repo.parent / "gh_argv").exists()
+
+
+def test_a_second_push_url_elsewhere_is_refused(repo: Path) -> None:
+    # two push URLs: the first is the accepted fork, the second sends the tag elsewhere; the check runs over --all
+    other = repo.parent / "evil2" / "Zendure-HA.git"
+    other.parent.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+    git(repo, "remote", "set-url", "--add", "--push", "fork", str(repo.parent / "gittiischda" / "Zendure-HA.git"))
+    git(repo, "remote", "set-url", "--add", "--push", "fork", str(other))
+    assert len(git(repo, "remote", "get-url", "--push", "--all", "fork").split()) == 2
     p = run(repo, "2.0.0-wk1", "--publish")
     assert p.returncode == 2 and "push URL" in p.stderr
     assert git(repo, "ls-remote", "--tags", str(other)) == "" and not (repo.parent / "gh_argv").exists()

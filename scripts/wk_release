@@ -32,7 +32,7 @@ cd "$ROOT"
 REPO_NORM="$(printf '%s' "$REPO" | tr 'A-Z' 'a-z')"
 pruefe_url() {
   local url="$1" art="$2" norm
-  norm="$(printf '%s' "$url" | tr 'A-Z' 'a-z' | sed -E 's#\.git$##; s#/+$##')"
+  norm="$(printf '%s' "$url" | tr 'A-Z' 'a-z' | sed -E 's#/+$##; s#\.git$##')"
   case "$norm" in
     "https://github.com/$REPO_NORM"|"git@github.com:$REPO_NORM"|"ssh://git@github.com/$REPO_NORM") ;;
     *) [ -n "${WK_REMOTE_URL:-}" ] && [ "$url" = "$WK_REMOTE_URL" ] || fail "remote '$REMOTE' $art points to '$url', not the GitHub repository $REPO" ;;
