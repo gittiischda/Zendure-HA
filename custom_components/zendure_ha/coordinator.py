@@ -260,20 +260,21 @@ class Coordinator:
         self.config.payload["devices"] = devices
         await self.config.save()
 
-    def track(self, entity_id: str, callback: Callable[[float], None], factor: float | None = None, phase: Phase = Phase.all, keep: bool = False) -> None:
+    def track(self, entity_id: str, callback: Callable[[float], None], factor: float | None = None, phase: Phase = Phase.all, keep: bool = False, raw: bool = False) -> None:
         # the coordinator owns every entity-event registration; parses the state to float (x factor) so the caller only implements the value handler.
         # Without a factor the unit decides: kW becomes watts, and a current is converted with the voltage that follows from the phase.
         # keep: for the life of the coordinator (the P1 meter); otherwise until the solar panels are tracked again.
-        if factor is None:
-            factor = watt_factor(self.hass.states.get(entity_id), phase)
-
         @ha_callback
         def handler(event: Event) -> None:
             new = event.data.get("new_state")
             if new is None:
                 return
+            # raw: the state as it is, for an on/off or enum status
+            if raw:
+                callback(new.state)
+                return
             try:
-                value = float(new.state) * factor
+                value = float(new.state) * (factor or watt_factor(new, phase))
             except (ValueError, TypeError):
                 return
             callback(value)
@@ -306,8 +307,9 @@ class Coordinator:
             unsub()
         self._p1_unsubs.clear()
         # every power entity on the P1 device goes on its phase (0 = the grid total) with a signed watt factor, except the capacity tariff's peak and average; only the total entities trigger
-        # its sub-devices count as the meter too: Shelly puts each phase of a Pro 3EM on a child device
-        ids = [device_id, *(d.id for d in dr.async_get(self.hass).devices.values() if device_id in (d.via_device_id, getattr(d, "parent_device_id", None)))]
+        # its sub-devices count as the meter too: Shelly puts each phase of a Pro 3EM on a device via the meter, from HA 2026.12 on a child device, which HA keeps apart in child_devices
+        registry = dr.async_get(self.hass)
+        ids = [device_id, *(d.id for d in registry.devices.values() if device_id in (d.via_device_id, getattr(d, "parent_device_id", None))), *(d.id for d in getattr(registry, "child_devices", ()) if d.parent_device_id == device_id)]
         entries = [e for i in ids for e in er.async_entries_for_device(er.async_get(self.hass), i)]
         states = getattr(self.hass, "states", None)  # absent offline (tests/tools), then the registry is all there is
         entities = []

@@ -157,6 +157,18 @@ def test_track_p1_phase_letters_map(monkeypatch) -> None:
     assert coord.p1_entities[Phase.l3] == [("sensor.meter_phase_c_power", 1)]
 
 
+def test_track_p1_reads_the_phases_on_child_devices(monkeypatch) -> None:
+    # HA 2026.12: a Shelly Pro 3EM puts each phase on a child device, kept in child_devices and not in devices
+    on_device = {"meter": [power_entity("sensor.shellypro3em_total_active_power")], **{f"ph_{p}": [power_entity(f"sensor.shellypro3em_phase_{p}_active_power")] for p in "abc"}}
+    coord, _ = make_coordinator(monkeypatch, [])
+    registry = SimpleNamespace(devices={}, child_devices=[SimpleNamespace(id=f"ph_{p}", parent_device_id="meter") for p in "abc"])
+    monkeypatch.setattr(coordinator_module.dr, "async_get", lambda hass: registry)
+    monkeypatch.setattr(coordinator_module.er, "async_entries_for_device", lambda reg, did: on_device[did])
+    coord._track_p1("meter")
+    assert coord.p1_entities[Phase.all] == [("sensor.shellypro3em_total_active_power", 1)]
+    assert [coord.p1_entities[p] for p in (Phase.l1, Phase.l2, Phase.l3)] == [[(f"sensor.shellypro3em_phase_{p}_active_power", 1)] for p in "abc"]
+
+
 def test_track_p1_skips_the_capacity_tariff_entities(monkeypatch) -> None:
     # a HomeWizard P1 in Belgium also gives the monthly peak and the quarter average in W; added to the total they fake an import
     entities = [
@@ -283,3 +295,40 @@ def test_a_migrated_device_and_its_packs_leave_the_main_entry(monkeypatch, membe
     monkeypatch.setattr(coordinator_module, "device_by_identifier", lambda hass, identifier: dev if identifier == "SN1" else None)
     coord.leave_main_entry(SimpleNamespace(device_id="SN1", subentry_id="01Z"))
     assert calls == expected
+
+
+def test_track_takes_the_unit_from_a_state_that_comes_later(monkeypatch) -> None:
+    # a kW sensor without a state when it is tracked (its integration loads later): its first value still reads in watts
+    coord, _ = _coord()
+    coord.hass.states = SimpleNamespace(get=lambda eid: None)
+    handlers = []
+    monkeypatch.setattr(coordinator_module, "ha_callback", lambda f: f)  # the HA stub's decorator is a dummy
+    monkeypatch.setattr(coordinator_module, "async_track_state_change_event", lambda hass, ids, handler: handlers.append(handler) or (lambda: None))
+    got = []
+    coord.track("sensor.solax_ac_power", got.append)
+    handlers[0](SimpleNamespace(data={"new_state": SimpleNamespace(state="2.5", attributes={"unit_of_measurement": "kW"})}))
+    assert got == [2500.0]
+
+
+def test_track_p1_registers_real_raw_track_without_type_error(monkeypatch) -> None:
+    # pre3 bug (#1824): real _track_p1 passes raw=True to real Coordinator.track for manual_power and mode
+    coord, _ = _coord()
+    coord.distribution.entities["manual_power"].entity_id = "number.zendure_ha_manual_power"
+    coord.distribution.entities["mode"].entity_id = "select.zendure_ha_mode"
+    registered: dict[str, object] = {}
+    monkeypatch.setattr(coordinator_module.er, "async_entries_for_device", lambda reg, did: [power_entity("sensor.p1_power")])
+    monkeypatch.setattr(coordinator_module, "ha_callback", lambda f: f)
+    monkeypatch.setattr(coordinator_module, "async_track_state_change_event", lambda hass, ids, handler: registered.__setitem__(ids[0], handler) or (lambda: None))
+    coord.hass.states = SimpleNamespace(get=lambda eid: SimpleNamespace(state="250"))
+    runs = []
+
+    async def process(p1, power, now):
+        runs.append(p1)
+
+    coord.distribution._process_p1 = process
+    coord.hass.async_create_task = asyncio.run
+    coord._track_p1("device")
+    assert set(registered) == {"sensor.p1_power", "number.zendure_ha_manual_power", "select.zendure_ha_mode"}
+    registered["select.zendure_ha_mode"](SimpleNamespace(data={"new_state": SimpleNamespace(state="manual")}))
+    registered["number.zendure_ha_manual_power"](SimpleNamespace(data={"new_state": SimpleNamespace(state="140.0")}))
+    assert runs == [250, 250]
