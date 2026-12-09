@@ -78,22 +78,26 @@ PRODUCTS: dict[str, Product] = {
     "solarflow2400ac": Product(ZendureSolarFlow, "SF2400AC", 2400, -2400, ("BC8B7F",)),
     "solarflow2400ac+": Product(ZendureSolarFlow, "SF2400AC+", 2400, -2400, ("5fG27j",)),
     "solarflow2400pro": Product(ZendureSolarFlow, "SF2400Pro", 2400, -2400, ("2Qe7C9",)),
-    "solarflow1600ac+": Product(ZendureSolarFlow, "SF1600AC+", 1600, -1600, ("65174u",)),
+    "solarflow1600ac+": Product(ZendureSolarFlow, "SF1600AC+", 1600, -1600, ("65174u", "64174u")),
     "solarflow800": Product(ZendureSolarFlow, "SF800", 800, -1000, ("a4ss5P", "b1nhmc", "n8sky9")),
     "solarflow800pro": Product(ZendureSolarFlow, "SF800Pro", 800, -1000, ("R3mn8U",)),
     "solarflow800pro2": Product(ZendureSolarFlow, "SF800Pro2", 800, -1000, ("nVyeqM",)),
     "solarflow800plus": Product(ZendureSolarFlow, "SF800Plus", 800, -800, ("8n77V3",)),
-    "solarflow4000mixac+": Product(ZendureSolarFlow, "SF4000MixAC+", 3600, -3600, ("gVVY0C",)),
+    "solarflow4000mixac+": Product(ZendureSolarFlow, "SF4000MixAC+", 3600, -3600, ("gVVY0C", "1hJUS4",)),
     "solarflow4000mixpro": Product(ZendureSolarFlow, "SF4000MixPro", 3600, -3600, ("k50Hwq",)),
     "solarflow3000mixac+": Product(ZendureSolarFlow, "SF3000MixAC+", 3000, -3000, ("g0wyvD",)),
+    "solarflow3600max": Product(ZendureSolarFlow, "SF3600Max", 3600, -3600, ("X778J3",)),
+    "solarflow3680mixpro": Product(ZendureSolarFlow, "SF3680MixPro", 3600, -3600, ("XmJ71C",)),
+    "solarflow3680mixac+": Product(ZendureSolarFlow, "SF3680MixAC+", 3600, -3600, ("1v6Tyt",)),
     "hyper2000": Product(ZendureHyper, "Hyper2000", 1200, -1200, ("gDa3tb", "B3Dxda", "ja72u0")),
     "solarflowpro": Product(ZendureHyper, "Hyper2000", 1200, -1200),  # what a Hyper 2000 calls itself on the broker
     "hub1200": Product(ZendureHub, "Hub1200", 1200, 0, ("73bkTV",)),
     "hub2000": Product(ZendureHub, "Hub2000", 1200, 0, ("a8yh63",)),
     "aio2400": Product(ZendureLegacy, "AIO2400", 1200, 0, ("ywf7hv",)),
     "ace1500": Product(ZendureLegacy, "Ace1500", 800, -900, ("8bm93h",)),
-    "smartmeter3ct": Product(ZendureSmartMeter, "Meter3CT", 0, 0, ("C3yT68", "14YyD8")),
+    "smartmeter3ct": Product(ZendureSmartMeter, "Meter3CT", 0, 0, ("C3yT68", "14YyD8", "4XCTrG")),
     "smartmeter3ct-s": Product(ZendureSmartMeter, "Meter3CTS", 0, 0, ("Y6hVTw",)),
+    "smartmeter1ct-s": Product(ZendureSmartMeter, "Meter1CTS", 0, 0, ("U3GKpV",)),
     "smartmeterp1": Product(ZendureSmartMeter, "MeterP1", 0, 0, ("Q331b1",)),
     "smartplug": Product(ZendureSmartMeter, "Plug", 0, 0, ("1dmCR8",)),
     "smartct": Product(ZendureSmartMeter, "MeterCT", 0, 0, ("vV1wD7",)),
@@ -260,7 +264,9 @@ class ZendureDriver(Driver):
         if not data.get("ip") and (ip := self._ips.pop(data["sn"], None) or self._ips.pop(data.get("device_id", ""), None)):
             data = {**data, "ip": ip}
         powers = (row.pwr_max, row.pwr_min) if issubclass(row.cls, DistributionDevice) else ()
-        return row.cls(self.hass, self, subentry_id, name, data, data["product"], *powers)
+        device = row.cls(self.hass, self, subentry_id, name, data, data["product"], *powers)
+        device.family = row.family
+        return device
 
     def device_by_serial(self, sn: str) -> EntityDevice | None:
         # a device on either of its serials: its own, or the second one a meter announces on mDNS (the serial of its reader)
@@ -276,6 +282,12 @@ class ZendureDriver(Driver):
             return None
         return {"sn": parts[-1], "model": "-".join(parts[1:-1]), "ip": str(info.host)}
 
+    @staticmethod
+    def own_serial(find: dict[str, Any], host: dict[str, Any]) -> None:
+        # no serial in the report: a device that names a known product on mDNS (a 3CT) has the mDNS serial as its own
+        if not find["sn"] and find_product(host["model"]):
+            find.update(sn=host["sn"], product=find["product"] or host["model"])
+
     @classmethod
     async def first_find(cls, hass: Any, info: Any) -> dict[str, Any] | None:
         # before the entry exists: a Bluetooth advertisement is asked over Bluetooth, an mDNS find over its local API
@@ -283,9 +295,8 @@ class ZendureDriver(Driver):
             return await cls.probe_ble(hass, str(info.address))
         if (match := cls.match_zeroconf(info)) is None:
             return None
-        # no serial in the report: a device that names a known product on mDNS (a 3CT) has the mDNS serial as its own
-        if (find := await cls.probe(hass, match["ip"])) is not None and not find["sn"] and find_product(match["model"]):
-            find.update(sn=match["sn"], product=find["product"] or match["model"])
+        if (find := await cls.probe(hass, match["ip"])) is not None:
+            cls.own_serial(find, match)
         return find
 
     def bluetooth_found(self, info: Any, _change: Any) -> None:
@@ -356,11 +367,10 @@ class ZendureDriver(Driver):
             if host is None:
                 return
             find = {"prodkey": "", "device_id": "", "sn": host["sn"], "product": host["model"], "ip": ip}
-        elif not find["sn"] and host is not None:
-            # no serial in the report: a device that names a known product on mDNS (a 3CT) has that serial as its own, a meter reader as its meter's second serial
-            if find_product(host["model"]):
-                find.update(sn=host["sn"], product=find["product"] or host["model"])
-            else:
+        elif host is not None:
+            # still no serial after that: a meter reader, the mDNS serial is its meter's second one
+            self.own_serial(find, host)
+            if not find["sn"]:
                 find["reader_sn"] = host["sn"]
         # a device we know follows its address; one that is not built yet gets it when it is
         for d in self.devices.values():
