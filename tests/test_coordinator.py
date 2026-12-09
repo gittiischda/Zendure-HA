@@ -308,3 +308,27 @@ def test_track_takes_the_unit_from_a_state_that_comes_later(monkeypatch) -> None
     coord.track("sensor.solax_ac_power", got.append)
     handlers[0](SimpleNamespace(data={"new_state": SimpleNamespace(state="2.5", attributes={"unit_of_measurement": "kW"})}))
     assert got == [2500.0]
+
+
+def test_track_p1_registers_real_raw_track_without_type_error(monkeypatch) -> None:
+    # pre3 bug (#1824): real _track_p1 passes raw=True to real Coordinator.track for manual_power and mode
+    coord, _ = _coord()
+    coord.distribution.entities["manual_power"].entity_id = "number.zendure_ha_manual_power"
+    coord.distribution.entities["mode"].entity_id = "select.zendure_ha_mode"
+    registered: dict[str, object] = {}
+    monkeypatch.setattr(coordinator_module.er, "async_entries_for_device", lambda reg, did: [power_entity("sensor.p1_power")])
+    monkeypatch.setattr(coordinator_module, "ha_callback", lambda f: f)
+    monkeypatch.setattr(coordinator_module, "async_track_state_change_event", lambda hass, ids, handler: registered.__setitem__(ids[0], handler) or (lambda: None))
+    coord.hass.states = SimpleNamespace(get=lambda eid: SimpleNamespace(state="250"))
+    runs = []
+
+    async def process(p1, power, now):
+        runs.append(p1)
+
+    coord.distribution._process_p1 = process
+    coord.hass.async_create_task = asyncio.run
+    coord._track_p1("device")
+    assert set(registered) == {"sensor.p1_power", "number.zendure_ha_manual_power", "select.zendure_ha_mode"}
+    registered["select.zendure_ha_mode"](SimpleNamespace(data={"new_state": SimpleNamespace(state="manual")}))
+    registered["number.zendure_ha_manual_power"](SimpleNamespace(data={"new_state": SimpleNamespace(state="140.0")}))
+    assert runs == [250, 250]

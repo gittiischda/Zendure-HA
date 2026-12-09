@@ -24,7 +24,7 @@ from custom_components.zendure_ha.switch import HaSwitch
 from custom_components.zendure_ha.zendure.broker import Connection, ZendureBroker, packet, text
 from custom_components.zendure_ha.zendure.device import ConnectionType, transmit
 from custom_components.zendure_ha.zendure.driver import ZendureDriver
-from custom_components.zendure_ha.zendure.solarflow import ZendureSolarFlow
+from custom_components.zendure_ha.zendure.solarflow import ZendureHyper, ZendureSolarFlow
 
 for cls in (HaSensor, HaNumber, HaBinarySensor, HaSelect, HaSwitch):
     cls.add = staticmethod(lambda *a, **k: None)  # no HA platform in tests
@@ -230,6 +230,27 @@ def test_mqtt_command(caplog, read_only: bool, sent: int) -> None:
     d = asyncio.run(scenario())
     assert len(d.mqtt.published) == sent
     assert warnings(caplog) == (["ZENDURE READ ONLY iot/gDa3tb/simdev/properties/write to SF2400_D9: not sent"] if read_only else [])
+
+
+@pytest.mark.parametrize("read_only, sent", [(True, 0), (False, 1)])
+def test_hyper_auto_model_reset_respects_read_only(caplog, read_only: bool, sent: int) -> None:
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    async def scenario() -> ZendureHyper:
+        d = ZendureHyper(fake_hass(), None, None, "Hyper2000_D9", {"prodkey": "gDa3tb", "device_id": "simdev", "sn": "AB3CD9", "allow_control": True}, "Hyper 2000", 1200, -1200)
+        d.unload()
+        for e in d.entities.values():
+            if e is not None:
+                e.hass = None
+        d.driver = SimpleNamespace(read_only=read_only)
+        d.mqtt = FakeMqtt()
+        d.connection = ConnectionType.LOCAL
+        d.update_properties({"properties": {"autoModel": 8}}, 1.0)
+        return d
+
+    d = asyncio.run(scenario())
+    assert len(d.mqtt.published) == sent
+    assert warnings(caplog) == (["ZENDURE READ ONLY iot/gDa3tb/simdev/properties/write to Hyper2000_D9: not sent"] if read_only else [])
 
 
 @pytest.mark.parametrize("read_only, sent", [(True, 0), (False, 1)])
